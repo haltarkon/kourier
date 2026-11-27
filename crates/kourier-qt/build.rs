@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
+use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlFile, QmlModule};
 
 /// Every `.qml` file below `dir`, sorted, as paths relative to the crate.
 fn qml_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -145,12 +145,15 @@ fn main() {
         .iter()
         .map(|p| {
             // Shared constants (`Style`), translations (`L10n`), the media actions
-            // (`MediaActions`) and the message actions (`TimelineActions`) are QML singletons.
-            const SINGLETONS: [&str; 4] = [
+            // (`MediaActions`), the message actions (`TimelineActions`), the window's
+            // drag carrier (`Dragging`) and the action icons (`Icons`) are QML singletons.
+            const SINGLETONS: [&str; 6] = [
                 "Style.qml",
+                "Dragging.qml",
                 "L10n.qml",
                 "MediaActions.qml",
                 "TimelineActions.qml",
+                "Icons.qml",
             ];
             let singleton = p
                 .file_name()
@@ -160,15 +163,27 @@ fn main() {
         })
         .collect();
 
-    let mut icons: Vec<String> = std::fs::read_dir("icons")
+    // `icons/`: the bundled pictures (`Style.icon`), in the module's resources.
+    // `icons/breeze/actions/<size>/`: the action icons Kourier draws itself, at the same path
+    // below `:/` (`:/icons/breeze/…`), where the icon loaders look for more folders of a theme
+    // (`kde::apply_defaults`).
+    let svgs_in = |dir: &str| -> Vec<String> {
+        let mut svgs: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "svg"))
+            .map(|p| p.display().to_string())
+            .collect();
+        svgs.sort();
+        svgs
+    };
+    let icons = svgs_in("icons");
+    let action_icons: Vec<String> = ["icons/breeze/actions/16", "icons/breeze/actions/22"]
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "svg"))
-        .map(|p| p.display().to_string())
+        .flat_map(svgs_in)
         .collect();
-    icons.sort();
 
     // The development control channel (src/dev/, `--dev-control`) exists only with debug
     // assertions; release builds compile neither its bridge nor its C++.
@@ -185,6 +200,7 @@ fn main() {
         .cpp_file("cpp/devtools.cpp")
         .cpp_file("cpp/desktop.cpp")
         .cpp_file("cpp/imageprovider.cpp")
+        .cpp_file("cpp/incubation.cpp")
         .cpp_file("cpp/modeldata.cpp")
         .cpp_file("cpp/modeldata.h")
         .cpp_file("cpp/kde.cpp")
@@ -204,5 +220,9 @@ fn main() {
     let mut resources = icons;
     resources.push("shaders/wire.frag".to_owned());
     resources.push("shaders/wirecolor.frag".to_owned());
-    builder.qrc_resources(resources).build().export();
+    builder
+        .qrc_resources(resources)
+        .qrc_resources(QResources::new().resource(QResource::new().prefix("/").files(action_icons)))
+        .build()
+        .export();
 }

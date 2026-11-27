@@ -115,7 +115,7 @@ Window {
                 if (w.pageStack.depth !== 2) return test.fail("two columns from the start: " + w.pageStack.depth);
                 if (w.pageStack.get(0).width > w.width / 2) return test.fail("the list fills the window: " + w.pageStack.get(0).width + " of " + w.width);
                 if (w.standIn !== null || w.chatPage === null) return test.later("the chat page takes its column after the first frame");
-                if (w.pageStack.get(1) !== w.chatPage) return test.fail("the chat page stands in the chat column");
+                if (w.pageStack.get(1) !== w.workbench) return test.fail("the chat page stands in the chat column");
                 test.first = shell.window;
                 shell.window.openConversation(CHAT);
                 test.next("chat");

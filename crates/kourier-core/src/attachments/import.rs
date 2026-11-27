@@ -29,8 +29,10 @@
 
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kourier_blob::{BlobStore, FileKey};
+use kourier_media::{Look, MoviePlan, NotCleanable};
 
 use super::core_path;
 use kourier_model::{
@@ -100,9 +102,22 @@ pub(crate) struct Inspected {
     pub look: kourier_media::Look,
     /// A clean of it failed before (critic F13): the verdict asks.
     pub clean_failed: bool,
+    /// The import cleans it as a movie (M1): a video (`content` `Video`, not sent as a file)
+    /// that `kourier_media::plan_movie_clean` can clean. At plan time it is the kept answer of
+    /// the plan under the file's key (looks `Found` in an ISO-BMFF movie, no failed clean); in
+    /// the import it is the plan just made on the opened descriptor.
+    pub movie_cleans: bool,
 }
 
 impl Inspected {
+    /// A video in Matroska or WebM, whose metadata the look does not read (M1 Q2 a): it may hold
+    /// its location and device data although none was found. By the content's MIME type, never the
+    /// name.
+    pub(crate) fn unread_metadata(&self) -> bool {
+        self.content == AttachmentKind::Video
+            && matches!(self.mime.as_str(), "video/webm" | "video/x-matroska")
+    }
+
     /// Whether it would leave this PC with where it was taken, under the network's statement
     /// `cleaned` ([`crate::facade::leaves_with_location`]; a failed clean counts as no
     /// statement, critic F13).
@@ -117,6 +132,7 @@ impl Inspected {
             self.as_file,
             self.size,
             cleaned,
+            self.movie_cleans,
         )
     }
 }
@@ -331,6 +347,20 @@ fn open(
     } else {
         content
     };
+    // M1: at plan time, whether the movie plan can clean a located video (kept by file). The
+    // import makes its own plan on the descriptor it reads and ignores this.
+    let movie_cleans = !fresh
+        && kind == AttachmentKind::Video
+        && !looked.clean_failed
+        && matches!(
+            looked.look,
+            Look::Found(e) if e.format == kourier_media::LookFormat::Bmff
+        )
+        && match looked.cleanable {
+            Some(known) => known,
+            None => plan_time_cleanable(&mut file, &opened, looked.look),
+        };
+    file.rewind().map_err(io)?;
     Ok((
         file,
         opened,
@@ -342,8 +372,40 @@ fn open(
             as_file,
             look: looked.look,
             clean_failed: looked.clean_failed,
+            movie_cleans,
         },
     ))
+}
+
+/// The movie plan of the opened `file` (blocking), the file rewound: what the import will clean.
+/// `Odd` words are fixed (never a byte of the file). A read that fails refuses.
+pub(crate) fn movie_plan(
+    file: &mut std::fs::File,
+    len: u64,
+    elapsed: &mut dyn FnMut() -> Duration,
+) -> std::result::Result<MoviePlan, NotCleanable> {
+    let plan = kourier_media::plan_movie_clean(file, len, elapsed);
+    file.rewind().map_err(|_| NotCleanable::Odd("read"))?;
+    plan
+}
+
+/// Plan time: whether the movie plan can clean the located movie in `file`, kept under its key
+/// (M1). A plan over its clock is not kept and counts as "cannot clean": the composer asks and
+/// the import's own plan may still clean it (critic L7, the safe direction).
+fn plan_time_cleanable(file: &mut std::fs::File, opened: &std::fs::Metadata, look: Look) -> bool {
+    let start = Instant::now();
+    let answer = movie_plan(file, opened.len(), &mut || start.elapsed());
+    match answer {
+        Ok(_) => {
+            super::looks::LOOKS.set_cleanable(opened, look, true);
+            true
+        }
+        Err(NotCleanable::Clock) => false,
+        Err(_) => {
+            super::looks::LOOKS.set_cleanable(opened, look, false);
+            false
+        }
+    }
 }
 
 /// Looks at one file as the send would, without copying it (blocking; reads 64 bytes): its
@@ -547,14 +609,19 @@ struct OneFile<'a> {
     cleaned: Option<&'a kourier_model::CleanedPictures>,
 }
 
-/// Whether the file changed while it was copied: its size or modification time moved on the
-/// descriptor that was read (critic F24).
+/// Whether the file changed while it was copied: its size, modification time, change time or inode
+/// moved on the descriptor that was read (critic F24; the change time catches a same-size rewrite
+/// that put the modification time back, and a coarse mtime, review R-M1 LOW-5).
 fn changed(
     file: &std::fs::File,
     opened: &std::fs::Metadata,
 ) -> std::result::Result<bool, FileRefusal> {
     let now = file.metadata().map_err(|_| FileRefusal::Unreadable)?;
-    Ok(now.len() != opened.len() || now.modified().ok() != opened.modified().ok())
+    use std::os::unix::fs::MetadataExt;
+    Ok(now.len() != opened.len()
+        || now.modified().ok() != opened.modified().ok()
+        || now.ino() != opened.ino()
+        || (now.ctime(), now.ctime_nsec()) != (opened.ctime(), opened.ctime_nsec()))
 }
 
 /// Whether what `r` holds (`len` bytes) would leave with where it was taken although the user
@@ -569,7 +636,9 @@ fn located_unagreed(
         return false;
     }
     let look = super::looks::look_noted(r, len);
-    crate::facade::leaves_with_location(&look, content, one.as_file, len, one.cleaned)
+    // The movie plan is not asked here: this is the copy as it is, and what it holds is the
+    // original's bytes (a cleaned copy is judged by its plan, not by this).
+    crate::facade::leaves_with_location(&look, content, one.as_file, len, one.cleaned, false)
 }
 
 /// One file. A refusal carries position 0: [`import_files`] puts the real one in. `read`
@@ -584,15 +653,41 @@ fn import_one(
     let blob = |e| ImportError::Other(CoreError::Blob(e));
     // Looked at again through the descriptor that is read (LOC, BQ1): the file may have been
     // swapped since `send_files` looked at it, so this look skips the cache (P6).
-    let (file, opened, looked) = open(path, max_bytes, one.as_file, true).map_err(refused)?;
+    let (mut file, opened, mut looked) =
+        open(path, max_bytes, one.as_file, true).map_err(refused)?;
+    // M1: a video is planned FIRST, on the descriptor and with no clock (the counts bound it),
+    // and the plan rewinds it. One verdict follows from it:
+    //   plan Ok            -> cleaned at the copy, agreed or not (the way to keep everything is
+    //                         "send as original file", kind `File`, never planned);
+    //   plan refused, located, not agreed -> marked, `Location`, nothing stays;
+    //   plan refused, otherwise -> sent as it is (one log word, none for a non-ISO file).
+    let movie = (looked.kind == AttachmentKind::Video)
+        .then(|| movie_plan(&mut file, opened.len(), &mut || Duration::ZERO));
+    looked.movie_cleans = matches!(movie, Some(Ok(_)));
     if !one.agreed && looked.leaves_with_location(one.cleaned) {
+        if matches!(movie, Some(Err(_))) {
+            // The kept `cleanable` of this key must not say yes again (F13: no loop).
+            super::looks::LOOKS.mark_clean_failed(&opened, looked.look);
+        }
         return Err(refused(FileRefusal::Location));
     }
+    let plan = match movie {
+        Some(Ok(plan)) => Some(plan),
+        Some(Err(NotCleanable::NotMovie)) | None => None,
+        Some(Err(why)) => {
+            tracing::warn!(
+                reason = why.reason(),
+                "a movie this build cannot clean is sent as it is"
+            );
+            None
+        }
+    };
     let Inspected {
         kind,
         content,
         mime,
         size,
+        look,
         ..
     } = looked;
     let mut file = Counting {
@@ -608,7 +703,21 @@ fn import_one(
     if !picture {
         // Streamed: the blob writer reads and encrypts 64 KiB at a time. Not fsynced
         // here: `import_files` makes the files of a batch durable together.
-        let (id, key, len) = store.import_volatile(&mut file).map_err(blob)?;
+        let copied = match &plan {
+            // A movie is copied cleaned: the plan's reader over the opened descriptor.
+            Some(plan) => store.import_volatile(&mut plan.reader(&mut file)),
+            None => store.import_volatile(&mut file),
+        };
+        let (id, key, len) = match copied {
+            Ok(done) => done,
+            // The file ended before the plan said (it shrank): it changed while it was copied.
+            Err(kourier_blob::BlobError::Io(e))
+                if plan.is_some() && e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                return Err(refused(FileRefusal::Unreadable));
+            }
+            Err(e) => return Err(blob(e)),
+        };
         // The file may have changed since it was measured: the limits hold for what was read.
         if let Err(reason) = check_size(len, max_bytes) {
             if let Err(e) = store.remove(&id) {
@@ -620,6 +729,9 @@ fn import_one(
         // Looked at again through the same descriptor.
         let located = match changed(&file.inner, &opened) {
             Ok(false) => Ok(()),
+            // A cleaned file that moved is refused, agreed or not: the plan's offsets no
+            // longer describe what was read (a video still being written fails here, L8).
+            Ok(true) if plan.is_some() => Err(FileRefusal::Unreadable),
             Ok(true) if one.agreed => Ok(()),
             Ok(true) => match file.inner.rewind() {
                 Ok(()) if !located_unagreed(&mut file.inner, len, content, one) => Ok(()),
@@ -683,6 +795,32 @@ fn import_one(
         Ok(d) => d,
         Err(e) => {
             tracing::debug!(error = %e, "an outgoing picture could not be decoded; sent as is");
+            // B2 (M7): a located picture the network states it cleans, which does not decode,
+            // is cleaned by the backend with `clean_still`. When that refuses, the backend
+            // would fail it: agreed -> it goes as the file it is; else the blob is removed
+            // and the user is asked.
+            let mut kind = kind;
+            if matches!(look, Look::Found(_))
+                && !crate::facade::leaves_with_location(
+                    &look,
+                    content,
+                    false,
+                    read,
+                    one.cleaned,
+                    false,
+                )
+                && clean_picture(&bytes).is_err_and(|e| e == kourier_media::NotCleaned::Refused)
+            {
+                if one.agreed {
+                    kind = AttachmentKind::File;
+                } else {
+                    if let Err(e) = store.remove(&id) {
+                        tracing::warn!(error = %e, "removing an imported file failed");
+                    }
+                    super::looks::LOOKS.mark_clean_failed(&opened, look);
+                    return Err(refused(FileRefusal::Location));
+                }
+            }
             return Ok(Imported {
                 kind,
                 content,
@@ -721,6 +859,18 @@ fn import_one(
         thumb,
         remote: None,
     })
+}
+
+/// How many times an import asked `clean_still` (tests count them: a picture that decodes never
+/// does).
+#[cfg(test)]
+pub(crate) static CLEAN_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `clean_still` of a picture that did not decode, to learn whether the backend could send it.
+fn clean_picture(bytes: &[u8]) -> Result<(), kourier_media::NotCleaned> {
+    #[cfg(test)]
+    CLEAN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    kourier_media::clean_still(bytes, kourier_media::ScaleLevel::THREE).map(|_| ())
 }
 
 fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1293,5 +1443,416 @@ mod tests {
             1
         );
         assert_eq!(run("nothing-kept.png", None).expect("unreadable").len(), 1);
+    }
+
+    // ---- M1 B1: a video the movie plan can clean is cleaned at import --------------------
+
+    use kourier_media::{SAMPLE_CANARY, SampleLocated, sample_clip, sample_located};
+
+    fn holds(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn stored(blobs: &Path) -> usize {
+        crate::attachments::core_store(blobs)
+            .expect("store")
+            .list()
+            .expect("list")
+            .len()
+    }
+
+    fn blob_of(blobs: &Path, i: &Imported) -> Vec<u8> {
+        kourier_blob::read_all(&blobs.join(&i.file.path), &i.file.key)
+            .expect("read")
+            .to_vec()
+    }
+
+    fn stills() -> kourier_model::CleanedPictures {
+        kourier_model::CleanedPictures::stills(kourier_media::CLEANED_TYPES)
+    }
+
+    fn one_video(
+        dir: &Path,
+        name: &str,
+        bytes: &[u8],
+        rule: LocationRule<'_>,
+    ) -> (PathBuf, std::result::Result<Vec<Imported>, ImportError>) {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write");
+        let got = import_files(
+            &dir.join("blobs"),
+            std::slice::from_ref(&path),
+            &[],
+            rule,
+            None,
+            &mut |_| {},
+        );
+        (path, got)
+    }
+
+    #[test]
+    fn a_located_clip_is_cleaned_at_import_agreed_or_not_on_any_network() {
+        for kind in [SampleLocated::Clip, SampleLocated::ClipMov] {
+            for (agreed, cleaned) in [
+                (&[][..], None),
+                (&[true][..], None),
+                (&[][..], Some(stills())),
+            ] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let clip = sample_clip(kind).expect("clip");
+                let rule = LocationRule {
+                    agreed,
+                    cleaned: cleaned.as_ref(),
+                };
+                let (_, got) = one_video(dir.path(), "movie.mp4", &clip.bytes, rule);
+                let got = got.expect("imported");
+                let blob = blob_of(&dir.path().join("blobs"), &got[0]);
+                assert!(!holds(&blob, SAMPLE_CANARY), "{kind:?}: no canary");
+                assert_eq!(blob.len() as u64, clip.bytes.len() as u64 - clip.trailer);
+                assert_eq!(got[0].file.size, blob.len() as u64);
+                for r in &clip.kept {
+                    let r = r.start as usize..r.end as usize;
+                    assert_eq!(blob[r.clone()], clip.bytes[r], "{kind:?}: samples equal");
+                }
+                assert_eq!(got[0].kind, AttachmentKind::Video);
+            }
+        }
+    }
+
+    #[test]
+    fn a_clip_sent_as_the_original_file_is_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = sample_clip(SampleLocated::Clip).expect("clip");
+        let path = dir.path().join("movie.mp4");
+        std::fs::write(&path, &clip.bytes).expect("write");
+        let agreed = LocationRule {
+            agreed: &[true],
+            cleaned: None,
+        };
+        let got = import_files(
+            &dir.path().join("blobs"),
+            &[path],
+            &[true],
+            agreed,
+            None,
+            &mut |_| {},
+        )
+        .expect("import");
+        assert_eq!(got[0].kind, AttachmentKind::File);
+        assert_eq!(blob_of(&dir.path().join("blobs"), &got[0]), clip.bytes);
+    }
+
+    #[test]
+    fn the_plan_says_a_cleanable_located_clip_leaves_without_location() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, sample_located(SampleLocated::Clip)).expect("write");
+        let refused = dir.path().join("refused.mp4");
+        std::fs::write(&refused, sample_located(SampleLocated::Mp4)).expect("write");
+        // No statement at all, and a network that states picture cleaning: the same answer.
+        for cleaned in [None, Some(stills())] {
+            let c = cleaned.as_ref();
+            assert!(
+                !inspect(&clip, None, false)
+                    .expect("i")
+                    .leaves_with_location(c)
+            );
+            assert!(
+                inspect(&refused, None, false)
+                    .expect("i")
+                    .leaves_with_location(c)
+            );
+            assert!(
+                inspect(&clip, None, true)
+                    .expect("i")
+                    .leaves_with_location(c)
+            );
+        }
+    }
+
+    #[test]
+    fn a_swapped_in_refused_file_is_refused_and_the_next_plan_asks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = dir.path().join("blobs");
+        let path = dir.path().join("movie.mp4");
+        // The plan said yes under this file's key (a rewrite in place the key cannot see), but
+        // the file is one the movie plan refuses (M2).
+        std::fs::write(&path, sample_located(SampleLocated::Mp4)).expect("write");
+        let meta = std::fs::metadata(&path).expect("meta");
+        let found = Look::Found(kourier_media::Evidence {
+            format: kourier_media::LookFormat::Bmff,
+            kind: kourier_media::EvidenceKind::MovieAtom,
+        });
+        super::super::looks::LOOKS.plant_looked(
+            &meta,
+            super::super::looks::Looked {
+                look: found,
+                clean_failed: false,
+                cleanable: Some(true),
+            },
+        );
+        assert!(
+            !inspect(&path, None, false)
+                .expect("i")
+                .leaves_with_location(None)
+        );
+        let got = import_files(
+            &blobs,
+            std::slice::from_ref(&path),
+            &[],
+            LocationRule::default(),
+            None,
+            &mut |_| {},
+        );
+        assert_eq!(location_of(got)[0].reason, FileRefusal::Location);
+        assert_eq!(stored(&blobs), 0, "nothing stays");
+        assert!(
+            inspect(&path, None, false)
+                .expect("i")
+                .leaves_with_location(None),
+            "the mark: the next plan asks"
+        );
+    }
+
+    #[test]
+    fn a_located_movie_the_plan_refuses_keeps_asking_and_goes_as_it_is_when_agreed() {
+        for kind in [SampleLocated::Mp4, SampleLocated::ClipStubborn] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let bytes = sample_located(kind);
+            let (_, got) = one_video(dir.path(), "m.mp4", &bytes, LocationRule::default());
+            assert_eq!(
+                location_of(got)[0].reason,
+                FileRefusal::Location,
+                "{kind:?}"
+            );
+            assert_eq!(stored(&dir.path().join("blobs")), 0);
+            let agreed = LocationRule {
+                agreed: &[true],
+                cleaned: None,
+            };
+            let (_, got) = one_video(dir.path(), "m.mp4", &bytes, agreed);
+            let got = got.expect("as it is");
+            assert_eq!(
+                blob_of(&dir.path().join("blobs"), &got[0]),
+                bytes,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_video_with_no_location_the_plan_refuses_goes_as_it_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = b"\0\0\0\x08freeno movie here".to_vec();
+        let (_, got) = one_video(dir.path(), "m.mp4", &plain, LocationRule::default());
+        let got = got.expect("as it is");
+        assert_eq!(blob_of(&dir.path().join("blobs"), &got[0]), plain);
+    }
+
+    #[test]
+    fn a_cleaned_clip_that_changes_while_it_is_copied_is_refused_and_nothing_stays() {
+        for agreed in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let blobs = dir.path().join("blobs");
+            let path = dir.path().join("movie.mp4");
+            std::fs::write(&path, sample_located(SampleLocated::Clip)).expect("write");
+            let flags = [agreed];
+            let rule = LocationRule {
+                agreed: &flags,
+                cleaned: None,
+            };
+            let mut grown = false;
+            let got = import_files(
+                &blobs,
+                std::slice::from_ref(&path),
+                &[],
+                rule,
+                None,
+                &mut |p| {
+                    if p.bytes_done > 0 && !grown {
+                        grown = true;
+                        use std::io::Write;
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&path)
+                            .expect("append");
+                        f.write_all(b"still being written").expect("write");
+                    }
+                },
+            );
+            assert_eq!(
+                location_of(got)[0].reason,
+                FileRefusal::Unreadable,
+                "{agreed}"
+            );
+            assert_eq!(stored(&blobs), 0, "{agreed}: nothing stays");
+        }
+    }
+
+    /// A clip whose `mdat` is enlarged by `extra` zero bytes at its end: the kept samples keep
+    /// their offsets (the `moov` and the trailer after it move), the cleaned file is longer than
+    /// one read.
+    fn long_clip(extra: usize) -> Vec<u8> {
+        let clip = sample_clip(SampleLocated::Clip).expect("clip");
+        let at = clip
+            .bytes
+            .windows(4)
+            .position(|w| w == b"mdat")
+            .expect("mdat")
+            - 4;
+        let size = u32::from_be_bytes(clip.bytes[at..at + 4].try_into().expect("4")) as usize;
+        let end = at + size;
+        let mut out = clip.bytes[..end].to_vec();
+        out.extend(vec![0u8; extra]);
+        out[at..at + 4].copy_from_slice(&u32::try_from(size + extra).expect("size").to_be_bytes());
+        out.extend(&clip.bytes[end..]);
+        out
+    }
+
+    #[test]
+    fn a_clip_that_shrinks_while_it_is_copied_is_refused_unreadable_and_nothing_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = dir.path().join("blobs");
+        let path = dir.path().join("movie.mp4");
+        std::fs::write(&path, long_clip(100 * 1024)).expect("write");
+        let mut cut = false;
+        let got = import_files(
+            &blobs,
+            std::slice::from_ref(&path),
+            &[],
+            LocationRule::default(),
+            None,
+            &mut |p| {
+                if p.bytes_done > 0 && !cut {
+                    cut = true;
+                    let f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .expect("open");
+                    f.set_len(1024).expect("shrink");
+                }
+            },
+        );
+        assert_eq!(location_of(got)[0].reason, FileRefusal::Unreadable);
+        assert_eq!(stored(&blobs), 0, "nothing stays");
+        // The longer clip, untouched, is cleaned whole.
+        std::fs::write(&path, long_clip(100 * 1024)).expect("write");
+        let got = import_files(
+            &blobs,
+            &[path],
+            &[],
+            LocationRule::default(),
+            None,
+            &mut |_| {},
+        )
+        .expect("long clip");
+        assert!(got[0].file.size > 100 * 1024);
+    }
+
+    #[test]
+    fn a_clip_rewritten_in_place_with_its_old_mtime_put_back_is_refused_unreadable() {
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = dir.path().join("blobs");
+        let path = dir.path().join("movie.mp4");
+        std::fs::write(&path, long_clip(100 * 1024)).expect("write");
+        let old = std::fs::metadata(&path)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        let mut done = false;
+        let got = import_files(
+            &blobs,
+            std::slice::from_ref(&path),
+            &[],
+            LocationRule::default(),
+            None,
+            &mut |p| {
+                if p.bytes_done > 0 && !done {
+                    done = true;
+                    // One byte at a kept position, the same size, the old mtime back.
+                    let f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .expect("open");
+                    f.write_all_at(&[0x5a], 10).expect("write one byte");
+                    f.set_times(std::fs::FileTimes::new().set_modified(old))
+                        .expect("put the mtime back");
+                }
+            },
+        );
+        assert!(done, "the rewrite happened");
+        assert_eq!(location_of(got)[0].reason, FileRefusal::Unreadable);
+        assert_eq!(stored(&blobs), 0, "nothing stays");
+    }
+
+    // ---- M1 B2: the picture branch ------------------------------------------------------
+
+    /// A JPEG with GPS whose data is cut: it does not decode and `clean_still` refuses it.
+    fn broken_located_jpeg() -> Vec<u8> {
+        let full = sample_located(SampleLocated::Jpeg);
+        let end = 4 + usize::from(u16::from_be_bytes([full[4], full[5]]));
+        let mut out = full[..end].to_vec();
+        out.extend(b"not a marker");
+        out
+    }
+
+    fn cleaned_calls() -> u64 {
+        CLEAN_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn an_undecodable_located_picture_is_asked_about_or_goes_as_a_file() {
+        let bytes = broken_located_jpeg();
+        let cleaned = stills();
+        // Ask: refused, the blob just written is removed, the next plan asks.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let before = cleaned_calls();
+        let rule = LocationRule {
+            agreed: &[],
+            cleaned: Some(&cleaned),
+        };
+        let (path, got) = one_video(dir.path(), "photo.jpg", &bytes, rule);
+        assert_eq!(location_of(got)[0].reason, FileRefusal::Location);
+        assert_eq!(cleaned_calls() - before, 1);
+        assert_eq!(stored(&dir.path().join("blobs")), 0, "the store is empty");
+        assert!(
+            inspect(&path, None, false)
+                .expect("i")
+                .leaves_with_location(Some(&cleaned)),
+            "the next plan asks"
+        );
+        // Always (agreed): kind File at once, the bytes as they are.
+        let rule = LocationRule {
+            agreed: &[true],
+            cleaned: Some(&cleaned),
+        };
+        let (_, got) = one_video(dir.path(), "photo2.jpg", &bytes, rule);
+        let got = got.expect("as a file");
+        assert_eq!(
+            (got[0].kind, got[0].content),
+            (AttachmentKind::File, AttachmentKind::Image)
+        );
+        assert_eq!(blob_of(&dir.path().join("blobs"), &got[0]), bytes);
+    }
+
+    #[test]
+    fn a_picture_that_decodes_never_asks_clean_still_at_import() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cleaned = stills();
+        let rule = LocationRule {
+            agreed: &[],
+            cleaned: Some(&cleaned),
+        };
+        let before = cleaned_calls();
+        let (_, got) = one_video(
+            dir.path(),
+            "photo.jpg",
+            &sample_located(SampleLocated::Jpeg),
+            rule,
+        );
+        let got = got.expect("imported");
+        assert_eq!(got[0].kind, AttachmentKind::Image);
+        assert_eq!(cleaned_calls(), before);
     }
 }

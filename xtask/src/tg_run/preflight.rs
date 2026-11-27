@@ -144,6 +144,11 @@ fn check_go(a: &Args) -> Result<()> {
 }
 
 /// Check 3: the servers. Only `test` (D-4 Q1); the value is never echoed.
+///
+/// THE FENCE BEFORE PRODUCTION (R2): whoever opens `production` here first works through the "Before R2"
+/// list of `.claude/rules/telegram.md` (M2 T1: Telegram's "this content may not be saved" reaches the core
+/// as a neutral no-save fact read by Copy Text, Save as Markdown… of a message and of a selection, and the
+/// file saves, before any real account's chat can be saved).
 fn check_env(env: Option<&str>) -> Result<()> {
     match env {
         Some("test") => Ok(()),

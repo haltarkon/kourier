@@ -35,6 +35,9 @@ pub(crate) struct BoxHeader {
     pub(crate) end: u64,
     /// The nesting level of the box (top-level boxes are 0).
     pub(crate) depth: u32,
+    /// Its size reaches past its container, so `end` is the container's end, not what the box
+    /// claims. The look reads on (a recording cut short); the movie's plan refuses or stops.
+    pub(crate) cut: bool,
 }
 
 impl BoxHeader {
@@ -162,7 +165,8 @@ impl Boxes {
         if size < header {
             return Err(Bound);
         }
-        let end = start.checked_add(size).ok_or(Bound)?.min(self.end);
+        let claimed = start.checked_add(size).ok_or(Bound)?;
+        let end = claimed.min(self.end);
         let payload = start + header;
         if payload > end {
             // The header itself is cut by the container's end.
@@ -176,6 +180,7 @@ impl Boxes {
             payload,
             end,
             depth: self.depth,
+            cut: claimed > self.end,
         }))
     }
 }

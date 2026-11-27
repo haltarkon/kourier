@@ -99,6 +99,11 @@ fn children<'a>(body: &'a [u8], depth: u32, count: &mut u32) -> Option<Vec<([u8;
     let mut out = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
+        // A tail of 1 to 7 zero bytes ends a container (QuickTime's terminator; Kourier's movie cleaner zeroes the
+        // tails it finds, M1): no box, no refusal. Anything else short is a cut box.
+        if rest.len() < 8 && rest.iter().all(|b| *b == 0) {
+            break;
+        }
         *count += 1;
         if *count > MAX_BOXES || rest.len() < 8 {
             return None;

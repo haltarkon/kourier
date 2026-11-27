@@ -18,8 +18,12 @@
 //! - [`sniff_mime`], [`mime_from_extension`], [`extension_for_mime`]: content types.
 //! - [`look`]: does a file carry where it was taken? Found / None / Unreadable, bounded, without
 //!   decoding pixels or keeping a coordinate (LOC).
+//! - [`plan_movie_clean`]: reads an ISO-BMFF movie and answers whether it can be cleaned for
+//!   sending, or why not ([`NotCleanable`], a fixed word); the plan's [`MoviePlan::reader`] gives the
+//!   cleaned bytes ([`CleanedMovie`]), and no plan is returned whose result still looks located.
 //! - [`sample_image`]: a deterministic synthetic picture for fakes, fixtures and tests;
-//!   [`sample_located`]: synthetic files that carry a made-up location, for the LOC tests.
+//!   [`sample_located`]: synthetic files that carry a made-up location, for the LOC tests;
+//!   [`sample_clip`]: what a test of a cleaned clip compares.
 //!
 //! Errors never quote input bytes, so they are log-safe (§9.1).
 
@@ -31,6 +35,7 @@ mod heif;
 mod location;
 mod mime;
 mod movie;
+mod movie_clean;
 mod sample;
 mod scale;
 mod strip;
@@ -46,9 +51,13 @@ pub use location::{
     Evidence, EvidenceKind, Look, LookFormat, ReadSeek, Unreadable, look, look_why,
 };
 pub use mime::{extension_for_mime, mime_from_extension, sniff_mime};
-pub use sample::{SampleFormat, SampleLocated, sample_image, sample_located};
+pub use movie_clean::{CleanedMovie, MoviePlan, NotCleanable, plan_movie_clean};
+pub use sample::{
+    SAMPLE_CANARY, SampleClip, SampleFormat, SampleLocated, sample_clip, sample_image,
+    sample_located,
+};
 pub use scale::{MIN_DIMENSIONS, SCALABLE_DIMENSIONS, ScaleLevel, scale_to_level};
-pub use strip::{Stripped, strip_metadata};
+pub use strip::{Stripped, is_animated, strip_metadata};
 
 /// Errors of this crate. Log-safe: they never contain image bytes.
 #[derive(Debug, thiserror::Error)]

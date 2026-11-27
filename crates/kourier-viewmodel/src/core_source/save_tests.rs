@@ -10,7 +10,7 @@ use kourier_core::facade::{
 };
 use kourier_model::{AccountId, AttachmentId};
 
-use super::tests::{Sent, result, source, take_queries, user};
+use super::tests::{Sent, result, settle, source, take_queries, user};
 use super::*;
 use crate::source::{SaveAnswer, SaveFailure};
 
@@ -395,4 +395,85 @@ fn the_classes_of_a_failed_save() {
     ] {
         assert_eq!(save_failure(&error), class, "{error:?}");
     }
+}
+
+/// M2b: what "Save as Markdown…" writes is read from the window's rows when the dialog is
+/// accepted: a row that is gone, or whose flag turned false, gives no job; an edit made while the
+/// dialog stood is the text that is written; the name table holds the mentioned people only.
+#[test]
+fn the_job_is_read_when_the_dialog_is_accepted() {
+    use kourier_core::facade::MessageActions;
+    use kourier_model::{RangeKind, TextRange};
+
+    let conv = ConversationId(1);
+    let offered = MessageActions {
+        copy: true,
+        save_markdown: true,
+        ..MessageActions::default()
+    };
+    let mut store = super::tests::Store::new(&[(1, 3)]);
+    let (named, other) = (user(21), user(22));
+    {
+        let rows = store.convs.get_mut(&1).expect("conv");
+        for row in rows.iter_mut() {
+            row.actions = offered.clone();
+        }
+        // A text that mentions one person; another person is known to the source but not named.
+        rows[0].body = Body::Text(Text {
+            body: "hi \u{FFFC} there".into(),
+            ranges: vec![TextRange {
+                start: 3,
+                len: 3,
+                kind: RangeKind::Mention(named.clone()),
+            }],
+        });
+    }
+    let (mut src, sent) = source();
+    src.reload();
+    settle(&mut src, &sent, &store);
+    src.open_conversation(Some(conv));
+    settle(&mut src, &sent, &store);
+    src.names.insert(named.clone(), "Ari");
+    src.names.insert(other.clone(), "Bo");
+    let first = store.convs[&1][0].id;
+    let second = store.convs[&1][1].id;
+
+    let job = src.markdown_job(first).expect("a job");
+    assert!(job.text.body.contains("there"));
+    assert_eq!(job.names.get(&named), Some("Ari"));
+    assert_eq!(job.names.get(&other), None, "only the mentioned people");
+    assert!(src.markdown_name(first).is_some());
+
+    // An edit made while the dialog was open: the new text is what is written.
+    store.convs.get_mut(&1).expect("conv")[1].body = Body::Text(Text::plain("edited words"));
+    src.on_event(&UiEvent::MessagesChanged {
+        conv,
+        ids: vec![second],
+    });
+    settle(&mut src, &sent, &store);
+    let job = src.markdown_job(second).expect("a job");
+    assert_eq!(job.text.body, "edited words", "never a cached text");
+
+    // The flag turned false (the message was deleted): the row is still there, no job.
+    store.convs.get_mut(&1).expect("conv")[1]
+        .actions
+        .save_markdown = false;
+    src.on_event(&UiEvent::MessagesChanged {
+        conv,
+        ids: vec![second],
+    });
+    settle(&mut src, &sent, &store);
+    assert!(src.markdown_job(second).is_none(), "the flag is looked at");
+    assert!(src.markdown_name(second).is_none());
+
+    // The row is gone.
+    let gone = store.convs.get_mut(&1).expect("conv").remove(0).id;
+    src.on_event(&UiEvent::MessagesChanged {
+        conv,
+        ids: vec![gone],
+    });
+    settle(&mut src, &sent, &store);
+    assert!(src.markdown_job(gone).is_none());
+    // A message that was never in the window.
+    assert!(src.markdown_job(MessageId(999_999_999)).is_none());
 }

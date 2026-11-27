@@ -11,12 +11,14 @@
 
 pub use crate::app::AppRust;
 pub use crate::controllers::{ComposerRust, LoginRust, SettingsRust};
+pub use crate::layout_api::LayoutRust;
 pub use crate::models::accounts::AccountsRust;
 pub use crate::models::attachments::AttachmentsRust;
 pub use crate::models::conversations::ConversationsRust;
 pub use crate::models::emoji::{EmojiListsRust, EmojiModelRust};
 pub use crate::models::filters::FiltersRust;
 pub use crate::models::forward::ForwardTargetsRust;
+pub use crate::models::layout::{DividersRust, GroupsRust, TabsRust};
 pub use crate::models::media::MediaRust;
 pub use crate::models::members::MembersRust;
 pub use crate::models::search::SearchRust;
@@ -97,6 +99,15 @@ pub mod qobject {
         /// `window` must be null or a live `QObject`.
         #[cxx_name = "attachmentPictures"]
         unsafe fn attachment_pictures(window: *mut QObject) -> i32;
+
+        /// Marks `object` as owned by C++ for QML's collector (see `keepOwnership` in
+        /// `cpp/devtools.h`).
+        ///
+        /// # Safety
+        ///
+        /// `object` must be null or a live `QObject`.
+        #[cxx_name = "keepOwnership"]
+        unsafe fn keep_ownership(object: *mut QObject);
 
         /// Grabs `window` and saves it at `path` when it equals the previous grab: returns the
         /// luminance then, -2 when the frame differs from the previous one (it is kept), -1 on
@@ -218,6 +229,25 @@ pub mod qobject {
         fn url_for_the_opener(url: &QUrl) -> QString;
     }
 
+    #[namespace = "kourier"]
+    unsafe extern "C++" {
+        include!("kourier-qt/cpp/incubation.h");
+        /// Makes every deferred deletion of the process wait until `engine` has finished its
+        /// pending incubations (`cpp/incubation.h`: a Kirigami toolbar menu's incubation outlived
+        /// its button and crashed the app).
+        #[cxx_name = "finishIncubationBeforeDeletes"]
+        fn finish_incubation_before_deletes(engine: Pin<&mut QQmlApplicationEngine>);
+
+        /// Tests: holds the incubations of the engine of `any` (true) or finishes them at once
+        /// and lets the engine incubate again (false).
+        ///
+        /// # Safety
+        ///
+        /// `any` must be null or a live `QObject`.
+        #[cxx_name = "holdIncubation"]
+        unsafe fn hold_incubation(any: *mut QObject, hold: bool) -> bool;
+    }
+
     unsafe extern "C++" {
         include!("cxx-qt-lib/qqmlapplicationengine.h");
         /// The QML engine.
@@ -247,7 +277,8 @@ pub mod qobject {
         #[cxx_name = "deliverModel"]
         fn deliver_model(attachment: i64, buffers: UniquePtr<ModelBuffers>);
 
-        /// The open of `attachment` failed (Qt thread; 0: the oldest `ModelData` waiting).
+        /// The open of `attachment` failed (0: the oldest `ModelData` waiting); at once on the Qt
+        /// thread, on its next turn from any other thread.
         #[cxx_name = "failModel"]
         fn fail_model(attachment: i64);
 
@@ -465,63 +496,39 @@ pub mod qobject {
         #[qproperty(*mut MediaListModel, media_grid, READ, CONSTANT)]
         #[qproperty(*mut MediaListModel, media_files, READ, CONSTANT)]
         #[qproperty(*mut ConversationListModel, conversations, READ, CONSTANT)]
-        #[qproperty(*mut TimelineModel, timeline, READ = pane0_timeline, CONSTANT)]
-        #[qproperty(*mut ComposerController, composer, READ = pane0_composer, CONSTANT)]
-        #[qproperty(*mut TimelineModel, side_timeline, READ = pane1_timeline, CONSTANT)]
-        #[qproperty(*mut ComposerController, side_composer, READ = pane1_composer, CONSTANT)]
-        #[qproperty(bool, split)]
-        #[qproperty(i32, active_pane)]
-        #[qproperty(f64, split_width)]
+        #[qproperty(*mut TimelineModel, timeline, READ = focused_timeline, NOTIFY = timeline_changed)]
+        #[qproperty(*mut ComposerController, composer, READ = focused_composer, NOTIFY = composer_changed)]
+        #[qproperty(*mut LayoutController, layout, READ = layout_controller, CONSTANT)]
         #[qproperty(*mut LoginController, login, READ, CONSTANT)]
         #[qproperty(*mut SettingsController, settings, READ, CONSTANT)]
         type App = super::AppRust;
 
-        /// Pane 0's timeline model (`App.timeline`): fixed, whichever pane is active.
-        fn pane0_timeline(self: &App) -> *mut TimelineModel;
+        /// `App.layout`.
+        fn layout_controller(self: &App) -> *mut LayoutController;
 
-        /// Pane 0's composer (`App.composer`).
-        fn pane0_composer(self: &App) -> *mut ComposerController;
-
-        /// Pane 1's timeline model (`App.sideTimeline`).
-        fn pane1_timeline(self: &App) -> *mut TimelineModel;
-
-        /// Pane 1's composer (`App.sideComposer`).
-        fn pane1_composer(self: &App) -> *mut ComposerController;
-
-        /// Split view: opens `conversation` in the second pane and makes that pane active (a
-        /// chat a pane shows already just activates that pane).
+        /// The timeline model of slot `slot` of the pane pool (null for a slot out of range
+        /// or not made yet): a group's page shows it.
         #[qinvokable]
-        fn open_in_split(self: Pin<&mut App>, conversation: i64);
+        fn pane_timeline(self: &App, slot: i32) -> *mut TimelineModel;
 
-        /// Split view: closes pane `pane` (0 left, 1 right); the other chat stays as the single
-        /// pane 0. Without a split it closes the open chat.
+        /// The composer of slot `slot` of the pane pool (null as above).
         #[qinvokable]
-        fn close_pane(self: Pin<&mut App>, pane: i32);
+        fn pane_composer(self: &App, slot: i32) -> *mut ComposerController;
 
-        /// Split view: makes pane `pane` the active one.
-        #[qinvokable]
-        fn activate_pane(self: Pin<&mut App>, pane: i32);
+        /// The FOCUSED group's timeline model (`App.timeline`): what the fixture pages and the
+        /// window's keys mean by "the open chat". With one group it is slot 0's.
+        fn focused_timeline(self: &App) -> *mut TimelineModel;
 
-        /// Split view: the two chats exchange places (the left chat shows on the right and the
-        /// other way round); the active chat stays the active one. The drafts and the files
-        /// waiting in the composers follow their chats; a reply or an edit in progress ends.
-        /// Nothing without a split.
-        #[qinvokable]
-        fn swap_panes(self: Pin<&mut App>);
+        /// The focused group's composer (`App.composer`).
+        fn focused_composer(self: &App) -> *mut ComposerController;
 
-        /// Split view: whether the pane that is not active is on screen (a window too narrow
-        /// for two chats hides it).
-        #[qinvokable]
-        fn set_side_shown(self: Pin<&mut App>, shown: bool);
+        /// The focused group changed its slot: `App.timeline` is another model now.
+        #[qsignal]
+        fn timeline_changed(self: Pin<&mut App>);
 
-        /// Split view: the divider ended a drag; `share` is pane 0's share of the room of the two
-        /// chats (clamped to 0.25..0.75, kept in the `split-width` preference).
-        #[qinvokable]
-        fn store_split_width(self: Pin<&mut App>, share: f64);
-
-        /// Split view: what the preferences hold of the open chats, `open;split;width` (tests).
-        #[qinvokable]
-        fn stored_chats(self: &App) -> QString;
+        /// The focused group changed its slot: `App.composer` is another controller now.
+        #[qsignal]
+        fn composer_changed(self: Pin<&mut App>);
 
         /// The window's first frame of the list is up: reopens the chats of the last run and
         /// keeps them from now on. False: the list is not known yet, ask again (`give_up`: no
@@ -532,10 +539,6 @@ pub mod qobject {
         /// The start opened a chat of its own: nothing is restored, the chats are kept from here.
         #[qinvokable]
         fn restore_skipped(self: Pin<&mut App>);
-
-        /// The pane that shows `conversation` (0 or 1), -1 when none does.
-        #[qinvokable]
-        fn pane_of(self: &App, conversation: i64) -> i32;
 
         /// `fetchOlder` for pane `pane` (a scroll of the inactive pane needs no press).
         #[qinvokable]
@@ -706,6 +709,10 @@ pub mod qobject {
         #[qinvokable]
         fn set_search_mode(self: Pin<&mut App>, regex: bool, match_case: bool);
 
+        /// The Search tab's `.*` and `Aa` toggles: the message search asks in that mode, the chat list is left alone.
+        #[qinvokable]
+        fn set_tab_search_mode(self: Pin<&mut App>, regex: bool, match_case: bool);
+
         /// The page of hits after the last row (the hit list scrolled to its end).
         #[qinvokable]
         fn more_search(self: Pin<&mut App>);
@@ -795,6 +802,25 @@ pub mod qobject {
         /// The file system is looked at off the Qt thread.
         #[qinvokable]
         fn ask_save_folder(self: Pin<&mut App>);
+
+        /// Asks where "Save as Markdown…" starts for the message `message` of the open chat (the
+        /// last folder a save wrote into and the name Rust built): answered with
+        /// `markdownSuggested(message, url)`. `false`: nothing was asked (the row is not there, does
+        /// not offer the entry, or the chat is one Export Selected refuses; `markdownFinished` says so).
+        #[qinvokable]
+        fn ask_markdown(self: Pin<&mut App>, message: i64) -> bool;
+
+        /// Saves the message `message` as the Markdown file `url` (the dialog's answer, which asked
+        /// about replacing): the text is read from the open timeline NOW, written on a worker thread,
+        /// and answered with `markdownFinished`. Writes nothing when the row is gone or the chat is
+        /// refused.
+        #[qinvokable]
+        fn save_markdown(self: Pin<&mut App>, message: i64, url: &QString);
+
+        /// The dialog of "Save as Markdown…" ended without an accept (or another dialog replaced it):
+        /// what the selection's ask held goes. An accepted one is not touched.
+        #[qinvokable]
+        fn markdown_abandon(self: Pin<&mut App>);
 
         /// The QML file that is the "Save As" dialog (a debug build can name another one in
         /// `KOURIER_DEV_SAVE_DIALOG`; a release build always answers its own).
@@ -1074,6 +1100,16 @@ pub mod qobject {
         /// the machine busy.
         #[qinvokable]
         fn thread_cpu_ms(self: &App) -> f64;
+
+        /// Tests (debug builds; a release build does nothing and answers false): while `hold`
+        /// is true the QML engine of `window` incubates nothing by itself, so an incubation
+        /// Kirigami starts stays pending; false finishes every pending one at once.
+        ///
+        /// # Safety
+        ///
+        /// `window` must be null or a live `QObject` (QML passes the root window).
+        #[qinvokable]
+        unsafe fn hold_incubation(self: &App, window: *mut QObject, hold: bool) -> bool;
 
         /// Shows a message of the open conversation (a quote was activated): answered with
         /// the timeline's `jumpRequested(message, row)` once the message is among the rows.
@@ -1467,6 +1503,22 @@ pub mod qobject {
             reason: QString,
         );
 
+        /// The start of the save dialog `askMarkdown(message)` asked for: the folder and the name.
+        #[qsignal]
+        fn markdown_suggested(self: Pin<&mut App>, message: i64, url: QString);
+
+        /// "Save as Markdown…" ended: `saved`, the file's `name` and `url` when it was written,
+        /// else `reason` ("gone": the row is not open any more, "refused": the chat does not allow
+        /// it, "nospace", "notwritable", "nofolder", "other").
+        #[qsignal]
+        fn markdown_finished(
+            self: Pin<&mut App>,
+            saved: bool,
+            name: QString,
+            url: QString,
+            reason: QString,
+        );
+
         /// Gives the links of a message text (`TextEdit.textDocument`) the color `color`.
         ///
         /// # Safety
@@ -1631,6 +1683,213 @@ pub mod qobject {
         #[qsignal]
         fn data_changed(
             self: Pin<&mut AccountListModel>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
+    }
+
+    // ---- GroupListModel -----------------------------------------------------------------
+
+    #[auto_cxx_name]
+    extern "RustQt" {
+        /// The groups of `App.layout` (one row per group of the grid).
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        #[qml_uncreatable]
+        #[qproperty(i32, count)]
+        type GroupListModel = super::GroupsRust;
+
+        #[cxx_override]
+        fn data(self: &GroupListModel, index: &QModelIndex, role: i32) -> QVariant;
+        #[cxx_override]
+        fn row_count(self: &GroupListModel, parent: &QModelIndex) -> i32;
+        #[cxx_override]
+        fn role_names(self: &GroupListModel) -> QHash_i32_QByteArray;
+    }
+
+    #[auto_cxx_name]
+    unsafe extern "RustQt" {
+        #[inherit]
+        unsafe fn begin_insert_rows(
+            self: Pin<&mut GroupListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_insert_rows(self: Pin<&mut GroupListModel>);
+        #[inherit]
+        unsafe fn begin_remove_rows(
+            self: Pin<&mut GroupListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_remove_rows(self: Pin<&mut GroupListModel>);
+        #[inherit]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut GroupListModel>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        unsafe fn end_move_rows(self: Pin<&mut GroupListModel>);
+        #[inherit]
+        unsafe fn begin_reset_model(self: Pin<&mut GroupListModel>);
+        #[inherit]
+        unsafe fn end_reset_model(self: Pin<&mut GroupListModel>);
+        #[inherit]
+        fn index(self: &GroupListModel, row: i32, column: i32, parent: &QModelIndex)
+        -> QModelIndex;
+        #[inherit]
+        #[qsignal]
+        fn data_changed(
+            self: Pin<&mut GroupListModel>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
+    }
+
+    // ---- TabListModel -----------------------------------------------------------------
+
+    #[auto_cxx_name]
+    extern "RustQt" {
+        /// The tabs of one group (`App.layout.tabsOf(group)`).
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        #[qml_uncreatable]
+        #[qproperty(i32, count)]
+        type TabListModel = super::TabsRust;
+
+        #[cxx_override]
+        fn data(self: &TabListModel, index: &QModelIndex, role: i32) -> QVariant;
+        #[cxx_override]
+        fn row_count(self: &TabListModel, parent: &QModelIndex) -> i32;
+        #[cxx_override]
+        fn role_names(self: &TabListModel) -> QHash_i32_QByteArray;
+    }
+
+    #[auto_cxx_name]
+    unsafe extern "RustQt" {
+        #[inherit]
+        unsafe fn begin_insert_rows(
+            self: Pin<&mut TabListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_insert_rows(self: Pin<&mut TabListModel>);
+        #[inherit]
+        unsafe fn begin_remove_rows(
+            self: Pin<&mut TabListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_remove_rows(self: Pin<&mut TabListModel>);
+        #[inherit]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut TabListModel>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        unsafe fn end_move_rows(self: Pin<&mut TabListModel>);
+        #[inherit]
+        unsafe fn begin_reset_model(self: Pin<&mut TabListModel>);
+        #[inherit]
+        unsafe fn end_reset_model(self: Pin<&mut TabListModel>);
+        #[inherit]
+        fn index(self: &TabListModel, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
+        #[inherit]
+        #[qsignal]
+        fn data_changed(
+            self: Pin<&mut TabListModel>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
+    }
+
+    // ---- DividerListModel -----------------------------------------------------------------
+
+    #[auto_cxx_name]
+    extern "RustQt" {
+        /// The dividers of `App.layout`.
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        #[qml_uncreatable]
+        #[qproperty(i32, count)]
+        type DividerListModel = super::DividersRust;
+
+        #[cxx_override]
+        fn data(self: &DividerListModel, index: &QModelIndex, role: i32) -> QVariant;
+        #[cxx_override]
+        fn row_count(self: &DividerListModel, parent: &QModelIndex) -> i32;
+        #[cxx_override]
+        fn role_names(self: &DividerListModel) -> QHash_i32_QByteArray;
+    }
+
+    #[auto_cxx_name]
+    unsafe extern "RustQt" {
+        #[inherit]
+        unsafe fn begin_insert_rows(
+            self: Pin<&mut DividerListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_insert_rows(self: Pin<&mut DividerListModel>);
+        #[inherit]
+        unsafe fn begin_remove_rows(
+            self: Pin<&mut DividerListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+        #[inherit]
+        unsafe fn end_remove_rows(self: Pin<&mut DividerListModel>);
+        #[inherit]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut DividerListModel>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        unsafe fn end_move_rows(self: Pin<&mut DividerListModel>);
+        #[inherit]
+        unsafe fn begin_reset_model(self: Pin<&mut DividerListModel>);
+        #[inherit]
+        unsafe fn end_reset_model(self: Pin<&mut DividerListModel>);
+        #[inherit]
+        fn index(
+            self: &DividerListModel,
+            row: i32,
+            column: i32,
+            parent: &QModelIndex,
+        ) -> QModelIndex;
+        #[inherit]
+        #[qsignal]
+        fn data_changed(
+            self: Pin<&mut DividerListModel>,
             top_left: &QModelIndex,
             bottom_right: &QModelIndex,
             roles: &QVector_i32,
@@ -2553,6 +2812,10 @@ pub mod qobject {
         /// Puts the selected messages on the clipboard as text.
         #[qinvokable]
         fn copy_selected(self: Pin<&mut TimelineModel>);
+        /// Save as Markdown…: asks for the selected messages as one file; the dialog opens with
+        /// `App.markdownSuggested(-1, url)` and the notice is `App.markdownFinished`. The mode stays on.
+        #[qinvokable]
+        fn save_selected_markdown(self: Pin<&mut TimelineModel>);
         /// Export Selected…: asks for the plan of the selected messages; the dialog opens with
         /// `App.exportDialogReady`. Nothing happens while an export is under way.
         #[qinvokable]
@@ -3003,6 +3266,229 @@ pub mod qobject {
         fn set_forward_look_pref(self: Pin<&mut SettingsController>, value: i32);
     }
 
+    #[auto_cxx_name]
+    extern "RustQt" {
+        /// `App.layout`: the groups of chat tabs (L3b). Every invokable is one layout
+        /// operation; the models follow it and the preference is saved once per call.
+        #[qobject]
+        #[qml_element]
+        #[qml_uncreatable]
+        #[qproperty(*mut GroupListModel, groups, READ, CONSTANT)]
+        #[qproperty(*mut DividerListModel, dividers, READ, CONSTANT)]
+        #[qproperty(*mut TabListModel, all_tabs, READ, CONSTANT)]
+        #[qproperty(i32, group_count)]
+        #[qproperty(i32, across)]
+        #[qproperty(i32, focused_group)]
+        #[qproperty(bool, settings_shown)]
+        #[qproperty(bool, has_settings)]
+        #[qproperty(bool, details_shown)]
+        #[qproperty(bool, has_details)]
+        #[qproperty(i32, details_group)]
+        #[qproperty(QString, details_kind)]
+        #[qproperty(i64, details_origin)]
+        #[qproperty(i64, details_before)]
+        #[qproperty(i64, details_conv)]
+        #[qproperty(i64, details_account)]
+        #[qproperty(QString, details_user)]
+        #[qproperty(bool, viewer_shown)]
+        #[qproperty(bool, has_viewer)]
+        #[qproperty(i32, viewer_group)]
+        #[qproperty(bool, search_shown)]
+        #[qproperty(bool, has_search)]
+        #[qproperty(i32, search_group)]
+        #[qproperty(QString, chat_ids)]
+        #[qproperty(QString, side_view, READ, NOTIFY = side_changed)]
+        #[qproperty(bool, side_shown, READ, NOTIFY = side_changed)]
+        #[qproperty(f64, side_width, READ, NOTIFY = side_changed)]
+        #[qproperty(QString, side_at, READ, NOTIFY = side_changed)]
+        type LayoutController = super::LayoutRust;
+
+        /// The side area's view, shown flag, width or edge changed.
+        #[qsignal]
+        fn side_changed(self: Pin<&mut LayoutController>);
+
+        /// Whether chat `conv` has a tab in any group.
+        #[qinvokable]
+        fn has_tab(self: &LayoutController, conv: i64) -> bool;
+
+        /// The tab of chat `conv` (0: none) and whether it is the shown tab of its group.
+        #[qinvokable]
+        fn tab_of_chat(self: &LayoutController, conv: i64) -> i32;
+
+        /// Whether chat `conv` is the shown tab of a group.
+        #[qinvokable]
+        fn chat_shown(self: &LayoutController, conv: i64) -> bool;
+
+        /// The preference `layout` as it is stored now (tests).
+        #[qinvokable]
+        fn saved_text(self: &LayoutController) -> QString;
+
+        /// A drag of a divider ended: the layout is saved once.
+        #[qinvokable]
+        fn end_drag(self: Pin<&mut LayoutController>);
+
+        /// Whether every group is on screen (a window too narrow for the grid shows only the
+        /// focused group: the notification rule counts the shown chats).
+        #[qinvokable]
+        fn set_all_shown(self: Pin<&mut LayoutController>, shown: bool);
+
+        /// The tabs of group `group` (made on first ask, dropped with the group; null for a
+        /// group that does not exist).
+        #[qinvokable]
+        fn tabs_of(self: Pin<&mut LayoutController>, group: i32) -> *mut TabListModel;
+
+        /// Opens chat `conv` (a tab revealed when it has one). `at`: "focused", "beside", a
+        /// group id as "g:<id>", or a new group at an edge of a group as
+        /// "g:<id>:left|right|top|bottom". `preview` opens as the group's preview tab.
+        #[qinvokable]
+        fn open_chat(self: Pin<&mut LayoutController>, conv: i64, preview: bool, at: &QString);
+
+        /// Opens chat `conv` pinned into group `group` before `index` of its tabs (a list row
+        /// dropped on a tab row); a chat that has a tab moves it there.
+        #[qinvokable]
+        fn open_chat_into(self: Pin<&mut LayoutController>, conv: i64, group: i32, index: i32);
+
+        /// Opens Settings as a pinned tab after the focused group's active tab, or reveals the one
+        /// tab wherever it stands (its group is focused).
+        #[qinvokable]
+        fn open_settings(self: Pin<&mut LayoutController>);
+
+        /// Opens the page of the open chat's person or group (`user` empty: the header's button) or of
+        /// the person `user` (a sender, a mention) as the window's details tab. "stack": the request
+        /// stacks on the details tab that stands beside its chat (the layout is not touched), "new":
+        /// the tab opened (another one closed), "": refused.
+        #[qinvokable]
+        fn open_details_of_chat(self: Pin<&mut LayoutController>, user: &QString) -> QString;
+
+        /// Back at the details tab's bottom level: the origin chat's tab is shown and a preview details
+        /// tab closes; no origin: the tab closes.
+        #[qinvokable]
+        fn details_back(self: Pin<&mut LayoutController>);
+
+        /// Closes the details tab.
+        #[qinvokable]
+        fn close_details(self: Pin<&mut LayoutController>);
+
+        /// Makes the details tab, a person's page, show the person `user` of the same account (a
+        /// sender's page replacing the person's page); nothing for a group page.
+        #[qinvokable]
+        fn retarget_details(self: Pin<&mut LayoutController>, user: &QString);
+
+        /// Asks for the page of the details tab's subject again (a restart, or a tab shown again): true
+        /// when the page was asked for.
+        #[qinvokable]
+        fn ask_details_page(self: Pin<&mut LayoutController>) -> bool;
+
+        /// Opens the viewer as the window's one viewer tab after the focused group's shown tab (its
+        /// origin; a preview origin is pinned), with the tab's `title` and `icon` name; the viewer
+        /// tab of another group closes. In the group that shows the viewer already it changes what it
+        /// shows.
+        #[qinvokable]
+        fn open_viewer(
+            self: Pin<&mut LayoutController>,
+            message: i64,
+            attachment: i64,
+            title: &QString,
+            icon: &QString,
+        );
+
+        /// Back (Escape) in the viewer tab: the origin tab is shown and a preview viewer closes.
+        #[qinvokable]
+        fn viewer_back(self: Pin<&mut LayoutController>);
+
+        /// Closes the viewer tab.
+        #[qinvokable]
+        fn close_viewer(self: Pin<&mut LayoutController>);
+
+        /// Opens the window's one Search tab, pinned, after the focused group's shown tab (or shows the one it
+        /// has, wherever it stands); `query` is what its title carries.
+        #[qinvokable]
+        fn open_search(self: Pin<&mut LayoutController>, query: &QString);
+
+        /// What the Search tab's title shows after a colon (nothing when there is no Search tab).
+        #[qinvokable]
+        fn set_search_query(self: Pin<&mut LayoutController>, query: &QString);
+
+        /// Closes the Search tab (nothing is remembered for reopening).
+        #[qinvokable]
+        fn close_search_tab(self: Pin<&mut LayoutController>);
+
+        /// Keeps a preview tab.
+        #[qinvokable]
+        fn pin(self: Pin<&mut LayoutController>, tab: i32);
+
+        /// Shows tab `tab` and focuses its group in ONE call (a click on a tab of another group in the
+        /// narrow form's one row).
+        #[qinvokable]
+        fn show(self: Pin<&mut LayoutController>, tab: i32);
+
+        /// Shows a tab and focuses its group.
+        #[qinvokable]
+        fn activate(self: Pin<&mut LayoutController>, tab: i32);
+
+        /// Closes a tab.
+        #[qinvokable]
+        fn close(self: Pin<&mut LayoutController>, tab: i32);
+
+        /// Moves a tab into group `group` at `index`.
+        #[qinvokable]
+        fn move_tab(self: Pin<&mut LayoutController>, tab: i32, group: i32, index: i32);
+
+        /// Moves a tab into a new group at `edge` ("left", "right", "top", "bottom") of `group`.
+        #[qinvokable]
+        fn split(self: Pin<&mut LayoutController>, tab: i32, group: i32, edge: &QString);
+
+        /// Sets a divider (its `dividerId`) so the part before it takes `share` of the two.
+        #[qinvokable]
+        fn resize(self: Pin<&mut LayoutController>, divider: &QString, share: f64);
+
+        /// Drags a divider to `px` (x for a vertical line, y for a horizontal one).
+        #[qinvokable]
+        fn drag_divider(self: Pin<&mut LayoutController>, divider: &QString, px: f64);
+
+        /// Focuses a group.
+        #[qinvokable]
+        fn focus(self: Pin<&mut LayoutController>, group: i32);
+
+        /// Exchanges the places of two groups.
+        #[qinvokable]
+        fn swap(self: Pin<&mut LayoutController>, a: i32, b: i32);
+
+        /// Shows another tab of the group (most recently used, or by position).
+        #[qinvokable]
+        fn cycle(self: Pin<&mut LayoutController>, group: i32, mru: bool, forward: bool);
+
+        /// Brings back the most recently closed tab.
+        #[qinvokable]
+        fn reopen_closed(self: Pin<&mut LayoutController>);
+
+        /// The tabs of a group in row order as JSON (`[{tab, kind, conv, title, avatar, preview,
+        /// active, mru}]`, `mru` 0 for the most recently used): what the keys and the switcher read.
+        #[qinvokable]
+        fn rows_of(self: &LayoutController, group: i32) -> QString;
+
+        /// The side area's view: "chats", "archive", "search" or "accounts" (L6b).
+        #[qinvokable]
+        fn set_side_view(self: Pin<&mut LayoutController>, view: &QString);
+
+        /// Shows or hides the side area.
+        #[qinvokable]
+        fn set_side_shown(self: Pin<&mut LayoutController>, shown: bool);
+
+        /// The side area's width in whole pixels (0 = the default).
+        #[qinvokable]
+        fn set_side_width(self: Pin<&mut LayoutController>, width: f64);
+
+        /// The side area's edge: "left" or "right" (L6c).
+        #[qinvokable]
+        fn set_side_edge(self: Pin<&mut LayoutController>, at: &QString);
+
+        /// The room of the grid and the smallest group, in pixels (changes only the geometry
+        /// roles).
+        #[qinvokable]
+        fn set_area(self: Pin<&mut LayoutController>, w: f64, h: f64, min_w: f64, min_h: f64);
+    }
+
     // Constructors used by `App` (and tests) to own its sub-objects.
     #[namespace = "rust::cxxqtlib1"]
     unsafe extern "C++" {
@@ -3011,6 +3497,18 @@ pub mod qobject {
         #[cxx_name = "make_unique"]
         #[doc(hidden)]
         fn new_account_list_model() -> UniquePtr<AccountListModel>;
+        #[cxx_name = "make_unique"]
+        #[doc(hidden)]
+        fn new_group_list_model() -> UniquePtr<GroupListModel>;
+        #[cxx_name = "make_unique"]
+        #[doc(hidden)]
+        fn new_tab_list_model() -> UniquePtr<TabListModel>;
+        #[cxx_name = "make_unique"]
+        #[doc(hidden)]
+        fn new_divider_list_model() -> UniquePtr<DividerListModel>;
+        #[cxx_name = "make_unique"]
+        #[doc(hidden)]
+        fn new_layout_controller() -> UniquePtr<LayoutController>;
         #[cxx_name = "make_unique"]
         #[doc(hidden)]
         fn new_member_list_model() -> UniquePtr<MemberListModel>;

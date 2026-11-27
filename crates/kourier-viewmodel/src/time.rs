@@ -239,6 +239,18 @@ impl<'a> TimeContext<'a> {
         }
     }
 
+    /// A local date in full and always absolute, `13 October 2026`: never `Today`, `Yesterday` or a
+    /// weekday (a saved file is read long after), the month name translated like the timeline's.
+    pub fn full_date(&self, ts_ms: i64) -> String {
+        let d = self.date(ts_ms);
+        format!(
+            "{} {} {}",
+            d.day,
+            trm(MONTHS[(d.month - 1) as usize]),
+            d.year
+        )
+    }
+
     /// Label of a timeline date header for a local day number: `Today`, `Yesterday`, the
     /// weekday within the last week, `Saturday, 12 September` this year, `12 September 2025`
     /// before.

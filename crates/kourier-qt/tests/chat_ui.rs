@@ -153,6 +153,7 @@ MainWindow {
     // The details panel (steps `person` …): a pointer probe under it, the sizes walked, the
     // group a click opened and which way another chat is opened.
     property var probe: null
+    property int splitSettle: 0
     property int sizeIndex: 0
     property int how: 0
     property real groupId: 0
@@ -301,10 +302,22 @@ MainWindow {
     readonly property string markup: "<b>Bold</b> name"
     readonly property real gu: Kirigami.Units.gridUnit
 
-    readonly property var chat: win.chatPage
-    readonly property var view: win.chatPage ? win.chatPage.timeline : null
-    readonly property var composerItem: win.chatPage ? win.chatPage.composer : null
+    // L7b: while the details tab stands beside its chat (two groups, wide window) `chat` is the page of that CHAT, so the
+    // steps that click in the timeline or type in the composer while the page is open still reach them; `chat.panel` is the
+    // window's panel from either page. Otherwise (the page alone in its group, or no page) it is the focused group's page.
+    readonly property var chat: win.chatForSteps(App.layout.hasDetails, App.layout.detailsOrigin, App.layout.groupCount, App.layout.focusedGroup, win.chatPage)
+    readonly property var view: win.chat ? win.chat.timeline : null
+    readonly property var composerItem: win.chat ? win.chat.composer : null
+    function chatForSteps(has: bool, origin: real, groups: int, focused: int, page: var): var {
+        if (!has || origin === 0 || !win.wideScreen || groups < 2) return page;
+        return win.chatPageOf(origin) ?? page;
+    }
 
+    // The side area wider by what the expanded drawer used to take beyond the rail (13.5 grid units), or as it is by default
+    // (L6b: the wide forms have no drawer; the divider's width stands in for it).
+    function sideLarger(wider: bool): void {
+        App.layout.setSideWidth(wider ? Math.round(win.sideLeast + Kirigami.Units.gridUnit * 13.5) : 0);
+    }
     function fail(msg: string): void {
         console.error("FAIL [" + step + "]: " + msg);
         Qt.exit(1);
@@ -711,6 +724,14 @@ MainWindow {
         return x >= r.x + margin && x <= r.x + r.w - margin && y >= r.y + margin && y <= r.y + r.h - margin;
     }
 
+    // The groups and their tabs in one line, for a failure message (`*` focused, `!` active, `~` preview).
+    function dumpGroups(): string {
+        const out = [];
+        const g = win.workbench.groups;
+        for (let i = 0; i < g.count; ++i) out.push(g.itemAt(i).groupId + (g.itemAt(i).focused ? "*" : "") + ":" + JSON.parse(App.layout.rowsOf(g.itemAt(i).groupId)).map(r => r.kind + (r.active ? "!" : "") + (r.preview ? "~" : "")).join(","));
+        return out.join(" | ");
+    }
+
     // What the open viewer paints of its picture, in the window's coordinates.
     function viewerPicture(v: var): var {
         const still = win.find(v.contentItem, c => c.objectName === "still");
@@ -955,7 +976,69 @@ MainWindow {
 
     // The panel is open and has the person's page.
     function panelReady(): bool {
-        return win.chat.panelOpen && win.chat.panel !== null && win.chat.panel.loaded;
+        return win.sideBySide() && win.chat.panelOpen && win.chat.panel !== null && win.chat.panel.loaded;
+    }
+
+    // L7b: the person's or the group's page is a TAB, shown in place of its chat in the chat's group. The steps of the
+    // panel (written when it stood beside the timeline) look at the page and the chat together, so the chat's tab is
+    // moved into a group of its own at the right (a drag, by the person's own choice): the page stays in the first group,
+    // the chat is the focused group's, `win.chat` follows it. True once both stand in two groups (or no page is open).
+    // Opens chat `id` the way the steps were written for: ONE group with that chat. Before L7b an open replaced the chat in the
+    // pane and closed the details panel; now the tabs and groups the steps made (the page, the chat moved beside it) stay,
+    // and an open reveals a chat where its tab stands, so every open first closes every tab but `id`'s.
+    function openFresh(id: real): void {
+        const doomed = [];
+        const g = win.workbench !== null ? win.workbench.groups : null;
+        for (let i = 0; g !== null && i < g.count; ++i) {
+            const v = g.itemAt(i);
+            for (let j = 0; v !== null && j < v.tabButtons.count; ++j) {
+                const m = v.tabButtons.itemAt(j)?.model;
+                if (m && !(m.kind === "chat" && m.conversationId === id)) doomed.push(m.tabId);
+            }
+        }
+        for (const t of doomed) App.layout.close(t);
+        win.openConversation(id);
+    }
+    // (A debugging aid: every group's tabs as kind/conversation, the shown one starred.)
+    function dumpTabs(): string {
+        const out = [];
+        const g = win.workbench.groups;
+        for (let i = 0; i < g.count; ++i) {
+            const v = g.itemAt(i);
+            const row = [];
+            for (let j = 0; j < v.tabButtons.count; ++j) {
+                const m = v.tabButtons.itemAt(j)?.model;
+                if (m) row.push((m.active ? "*" : "") + m.kind + ":" + m.conversationId);
+            }
+            out.push("g" + v.groupId + "[" + row.join(" ") + "]");
+        }
+        return out.join(" ");
+    }
+    // `item` is the details panel or inside it.
+    function inPanelItem(item: var): bool {
+        for (let p = item; p; p = p.parent) {
+            if (p === win.details.panel) return true;
+        }
+        return false;
+    }
+    function sideBySide(): bool {
+        // (In the narrow form the page stands alone: the focused group is the only one on screen.)
+        if (win.splitSettle > 0) {
+            // A few ticks after the split the page has the keyboard again if the split took it away (as it had it when it opened).
+            win.splitSettle -= 1;
+            if (win.splitSettle === 0 && win.details.panel !== null && App.layout.hasDetails && !win.inPanelItem(win.activeFocusItem)) win.details.panel.forceActiveFocus();
+            return false;
+        }
+        if (!App.layout.hasDetails || !win.wideScreen) return true;
+        const origin = App.layout.detailsOrigin;
+        const tab = App.layout.tabOfChat(origin);
+        if (origin === 0 || tab === 0) return true;
+        if (App.layout.chatShown(origin) || !App.layout.detailsShown) return true;
+        const g = App.layout.detailsGroup;
+        if (g === 0) return false;
+        App.layout.split(tab, g, "right");
+        win.splitSettle = 4;
+        return false;
     }
 
     // The item lies in the covered chat: the timeline or the composer.
@@ -1161,6 +1244,9 @@ MainWindow {
 
     function tick(): void {
         {
+            // L7b: a page that opened in the chat's group is moved beside its chat first (wide window): every step then sees the
+            // chat and the page together, as it did when the panel stood beside the timeline.
+            if (win.step !== "start" && !win.sideBySide()) return;
             switch (win.step) {
             case "start": {
                 if (!win.started || !App.hasAccounts) return win.later("the start page");
@@ -1190,7 +1276,7 @@ MainWindow {
                 // task settled it after the ingest (a ring that was past its time at the ingest keeps its read mark).
                 if (call.unread < 1 || call.unread > (missed ? 2 : 1)) return win.fail("the missed call counts as one unread message in the list" + (missed ? " (two when the ring settled later)" : "") + ": " + call.unread);
                 if (missed) win.ringRanOut("when the window was up");
-                win.openConversation(CALLS);
+                win.openFresh(CALLS);
                 win.next("calls");
                 return;
             }
@@ -1302,7 +1388,7 @@ MainWindow {
                 if (icon.opacity !== 1) return win.fail("the icon of the missed call is faded: " + icon.opacity);
                 const call = win.listRow(CALLS);
                 if (call.preview !== "Missed video call" || call.previewIcon !== "call-missed") return win.fail("the list's preview of the missed call: '" + call.preview + "' with " + call.previewIcon);
-                win.openConversation(MEDIA);
+                win.openFresh(MEDIA);
                 win.next("media");
                 return;
             }
@@ -1317,7 +1403,7 @@ MainWindow {
                 if (App.composer.addFiles([FIRST_PICTURE, SECOND_PICTURE, THE_APP]) !== 3) return win.fail("three files are added");
                 App.composer.setOriginal(1, true);
                 win.composerItem.setText("for the first chat");
-                win.openConversation(ALBUMS);
+                win.openFresh(ALBUMS);
                 win.next("elsewhere");
                 return;
             }
@@ -1327,7 +1413,7 @@ MainWindow {
                 if (App.composer.attachmentCount !== 0) return win.fail("the other chat's files followed: " + App.composer.attachmentCount);
                 if (win.composerItem.text !== "") return win.fail("the other chat's text followed: " + win.composerItem.text);
                 if (App.composer.addFiles([THIRD_PICTURE]) !== 1) return win.fail("a file for the second chat");
-                win.openConversation(MEDIA);
+                win.openFresh(MEDIA);
                 win.next("back");
                 return;
             case "back": {
@@ -1377,7 +1463,7 @@ MainWindow {
                 // The count ends when the core says the messages are stored.
                 if (App.composer.preparing !== 0) return win.later("the core stores the send");
                 if (App.composer.preparingDone !== 0) return win.fail("nothing is being copied any more");
-                win.openConversation(ALBUMS);
+                win.openFresh(ALBUMS);
                 win.next("albums");
                 return;
             case "albums": {
@@ -1585,7 +1671,7 @@ MainWindow {
                 // (The menu hands the keyboard back when it is gone: not while the next
                 // chat's row is being made current.)
                 if (win.view.messageMenu.visible) return win.later("the menu closes");
-                win.openConversation(QUOTES);
+                win.openFresh(QUOTES);
                 win.next("quotes");
                 return;
             case "quotes": {
@@ -1670,6 +1756,36 @@ MainWindow {
                 if (win.waits < 10) return win.later("the click settles");
                 if (win.viewersOpened !== win.viewersBefore + 1) return win.fail("a click on the viewer's picture opened " + (win.viewersOpened - win.viewersBefore - 1) + " more viewer(s) (the bubble's picture under it took the tap)");
                 if (win.imageViewer !== win.viewerAt.viewer || !win.imageViewer.opened) return win.fail("a click on the viewer's picture closed it or replaced it");
+                // (L8a: the viewer is a tab over the chat's group; the same two clicks in Full Window, where the window's
+                // other parts lie under it too.)
+                win.key(Qt.Key_F11, Qt.NoModifier);
+                win.next("photoFull");
+                return;
+            }
+            case "photoFull": {
+                if (!win.viewerTab.full) return win.later("F11 lifts the viewer over the window");
+                const painted = win.viewerPicture(win.viewerAt.viewer);
+                // On the picture, over the bubble's place: the viewer stays and nothing opens.
+                win.clickWindow(painted.x + painted.w / 2, painted.y + painted.h / 2);
+                win.next("photoFullStays");
+                return;
+            }
+            case "photoFullStays": {
+                if (win.waits < 10) return win.later("the click settles");
+                if (win.viewersOpened !== win.viewersBefore + 1) return win.fail("a click on the Full Window viewer's picture opened another viewer");
+                if (win.imageViewer !== win.viewerAt.viewer || !win.imageViewer.opened || !win.viewerTab.full) return win.fail("a click on the Full Window viewer's picture ended it or left Full Window");
+                // Beside the picture (in its left margin, over the window's list): Full Window ends (the viewer's rule), what lies
+                // under it takes no click.
+                const painted = win.viewerPicture(win.viewerAt.viewer);
+                win.clickWindow(painted.x / 2, painted.y + painted.h / 2);
+                win.next("photoFullLeft");
+                return;
+            }
+            case "photoFullLeft": {
+                if (win.waits < 10) return win.later("the click settles");
+                if (win.viewersOpened !== win.viewersBefore + 1) return win.fail("a click beside the Full Window viewer's picture opened another viewer (what lies under it took the tap)");
+                if (win.viewerTab.full) return win.later("a click beside the picture leaves Full Window");
+                if (win.imageViewer !== win.viewerAt.viewer || !win.imageViewer.opened || !win.imageViewer.visible) return win.fail("leaving Full Window kept the viewer in its tab");
                 // A click beside the picture, over the bubble's picture again: the viewer
                 // closes, and the bubble under it does not open another.
                 win.clickWindow(win.viewerAt.beside.x, win.viewerAt.beside.y);
@@ -2002,7 +2118,7 @@ MainWindow {
             case "popup": {
                 if (win.popupIndex >= win.popupNames.length) {
                     if (win.leaks.length > 0) return win.fail("a click on a blank part of a popup reached the picture under it: " + win.leaks.join(", "));
-                    win.openConversation(MEDIA);
+                    win.openFresh(MEDIA);
                     win.next("file");
                     return;
                 }
@@ -2100,7 +2216,7 @@ MainWindow {
                 if (voiceBlock.player !== null) return win.fail("a player before anything was played");
                 const player = Qt.createComponent(voiceBlock.playerUrl);
                 if (player.status !== Component.Ready) return win.fail("the voice player cannot be loaded: " + player.errorString());
-                win.openConversation(TIMER);
+                win.openFresh(TIMER);
                 win.next("timer");
                 return;
             }
@@ -2175,7 +2291,7 @@ MainWindow {
                 return;
             case "personClosing":
                 if (win.chat.timerDialog && win.chat.timerDialog.visible) return win.later("the custom time's dialog to close");
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("personLoad");
                 return;
             case "personLoad": {
@@ -2191,16 +2307,16 @@ MainWindow {
             }
             case "personNarrow": {
                 if (!win.panelReady()) return win.later("the person's page (open " + win.chat.panelOpen + ", panel " + (win.chat.panel !== null) + ", loaded " + (win.chat.panel !== null && win.chat.panel.loaded) + ", shown " + win.chat.personShown + ")");
-                // 520 px wide: the chat page is the window, so the panel is alone over the chat.
-                if (win.chat.panelBeside || !win.chat.panelCovers) return win.fail("a narrow window shows the panel over the chat");
-                if (win.chatShown) return win.fail("the chat counts as shown while the panel covers it");
+                // 520 px wide (L7b): the narrow form shows the focused group alone, and its shown tab is the page, in place of the chat.
+                if (win.wideScreen || !App.layout.detailsShown || win.chat.visible || win.chat.open) return win.fail("a narrow window shows the page alone, in place of the chat");
+                if (win.chatShown) return win.fail("the chat counts as shown while the page stands in its place");
                 const panel = win.chat.panel;
                 if (!win.within(panel) || Math.abs(panel.width - win.chat.width) > 1) return win.fail("the panel does not fill the chat page: " + panel.width + " of " + win.chat.width);
                 if (!panel.activeFocus) return win.fail("the keyboard is not in the panel");
                 // The page: her name (the chat's title), the about text, the number, the timer
                 // and the groups; texts are compared, never printed.
                 const name = win.inPanel("detailsName");
-                if (!name || name.text !== App.timeline.title) return win.fail("the panel's name is not the chat's title");
+                if (!name || name.text !== App.person.name) return win.fail("the panel's name is not the person's");
                 const about = win.inPanel("detailsAbout");
                 if (!about || !about.visible || about.text.length === 0) return win.fail("the about text is not shown");
                 const number = win.inPanel("detailsNumber");
@@ -2243,8 +2359,8 @@ MainWindow {
                 if (!win.shown("detailsLink") || !win.shown("detailsLink").enabled) return win.later("the person page's Copy Link, whose stop the Tab count is made for");
                 // (P5c: and "Share Contact…", one more stop: she has a profile name and a shown number, so it is enabled.)
                 if (!win.shown("detailsShare") || !win.shown("detailsShare").enabled) return win.later("the person page's Share Contact, whose stop the Tab count is made for");
-                if (!win.chat.panelCovers) return win.fail("the panel should cover the chat");
-                if (win.view.enabled || win.composerItem.enabled) return win.fail("the covered timeline or composer can still take the keyboard");
+                if (win.chat.visible || win.chat.open) return win.fail("the page should stand in place of the chat");
+                if (win.view.visible || win.composerItem.visible) return win.fail("the hidden timeline or composer can still take the keyboard");
                 const drop = win.dropArea();
                 if (!drop || drop.enabled) return win.fail("files can be dropped on a covering panel");
                 const before = win.composerItem.text;
@@ -2252,37 +2368,27 @@ MainWindow {
                 // fixture's about text is short enough to need no "More", which would be another stop.)
                 if (!win.shown("detailsAbout") || win.shown("detailsAboutMore")) return win.fail("the person page needs an about text that fits its three lines, whose one stop the Tab count is made for");
                 win.inPanel("detailsClose").forceActiveFocus();
-                // (20 presses, one whole cycle of the page since the header's "Open Chat Beside" (S3b2; 19 before it; 18 with the copy button by the number (18 with F1's about text, 17 with P5c's "Share Contact…", 16 with
-                // P5b's "Copy Link", 15 with P5a's "View Safety Number", 14 in P4): the walk ends on the close button again,
-                // where the count of Tab presses below starts.)
-                for (let i = 0; i < 20; i++) {
+                // L7b: the page is a tab in the place of the chat, which is hidden: no Shift+Tab or Tab press reaches it (the
+                // count of presses that ended on a toolbar button of the covered chat's head is gone with the covering form).
+                for (let i = 0; i < 40; i++) {
                     win.key(Qt.Key_Backtab, Qt.ShiftModifier);
-                    if (win.inChat(win.activeFocusItem)) return win.fail("Shift+Tab reached the covered chat (" + win.focusName() + ", press " + (i + 1) + ")");
+                    if (win.inChat(win.activeFocusItem)) return win.fail("Shift+Tab reached the hidden chat (" + win.focusName() + ", press " + (i + 1) + ")");
                 }
                 win.chat.panel.forceActiveFocus();
-                // (36 presses, not 24 (S3b2: the header's "Open Chat Beside" stands AFTER the timer button, so the cycle is 20 stops but the item the count is made for, the first toolbar item right after the header, is reached by the same 36 presses; the Shift+Tab walk above is 20): the media part of the person page has one more stop, "All Media and Files" (P4: 26),
-                // P5a adds "View Safety Number" (28), P5b "Copy Link" (30), P5c "Share Contact…" (32), F1 the about text (34)
-                // and the copy button by the number (36), so the cycle is 19 stops and 36 ends on the same item as 24 did in 13
-                // (count = 2 x cycle - 2): the first unnamed toolbar item after the header.)
                 const names = [];
-                for (let i = 0; i < 36; i++) {
+                for (let i = 0; i < 40; i++) {
                     win.key(Qt.Key_Tab, Qt.NoModifier);
                     names.push(win.focusName());
-                    if (win.inChat(win.activeFocusItem)) return win.fail("Tab reached the covered chat (" + win.focusName() + ", press " + (i + 1) + ")");
+                    if (win.inChat(win.activeFocusItem)) return win.fail("Tab reached the hidden chat (" + win.focusName() + ", press " + (i + 1) + ")");
                 }
-                // The count is made for that item: a changed cycle (another stop on the page) fails here, by name, and not
-                // later in `groupTabs` after the typed Space closed the panel.
-                const endsOn = names[names.length - 1];
-                const after = names[names.length - 2];
-                const endAction = win.activeFocusItem && win.activeFocusItem.action ? (win.activeFocusItem.action.objectName || "(an unnamed action)") : "(no action)";
-                if (names.length !== 36 || after !== "chatHeader" || endsOn !== "(unnamed)") return win.fail(names.length + " presses of Tab end on '" + endsOn + "' (" + endAction + ") after '" + after + "', not on the unnamed item right after chatHeader, where the count of 36 was made; the cycle of the page is: " + names.slice(0, 20).join(", "));
-                console.warn("chat_ui: focusCover ends on the header button of " + endAction);
-                // Typing wherever the keyboard is does not write into the composer under the panel. Letters only (S4b): the
-                // first toolbar item after the header is a button the header keeps whatever its width ("Open Chat Beside",
-                // kept beside "Close Chat"; the timer button goes to the overflow first), and a Space there presses it
-                // (the chooser starts and takes the keyboard to the list), which is not what this step is about.
+                // Every stop of the page is met by the walk (a changed cycle fails here, by name).
+                for (const n of ["detailsClose", "detailsAboutText", "mediaAll", "detailsSafety", "detailsLink", "detailsShare", "detailsGroup", "detailsShowAll"]) {
+                    if (names.indexOf(n) < 0) return win.fail("the walk of Tab never met " + n + ": " + names.join(", "));
+                }
+                // Typing wherever the keyboard is does not write into the composer of the hidden chat. Letters only: a Space
+                // may press the button the walk ended on.
                 for (const k of [Qt.Key_H, Qt.Key_I]) win.key(k, Qt.NoModifier);
-                if (win.composerItem.text !== before) return win.fail("typed text landed in the covered composer");
+                if (win.composerItem.text !== before) return win.fail("typed text landed in the hidden composer");
                 win.next("groupTabs");
                 return;
             }
@@ -2377,7 +2483,7 @@ MainWindow {
                 return;
             case "allChatGone":
                 if (App.timeline.conversationId !== MEDIA || win.chat.panelOpen) return win.later("another chat to open");
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("allChatBack");
                 return;
             case "allChatBack":
@@ -2411,7 +2517,7 @@ MainWindow {
                 return;
             case "personAlt":
                 if (win.chat.panelOpen) return win.later("Alt+Left to close the panel");
-                if (App.timeline.conversationId !== PERSON || win.pageStack.currentIndex !== 1 || win.pageStack.lastItem !== win.chat) return win.fail("Back left the chat instead of closing the panel");
+                if (App.timeline.conversationId !== PERSON || win.pageStack.currentIndex !== 1 || win.pageStack.lastItem !== win.workbench) return win.fail("Back left the chat instead of closing the panel");
                 // The keypad's Enter is another key than Return, and opens it as well.
                 if (!win.chat.shownHeader().activeFocus) return win.fail("the keyboard is not on the header after Back");
                 win.key(Qt.Key_Enter, Qt.KeypadModifier);
@@ -2461,7 +2567,7 @@ MainWindow {
                 // (The chat's id is set before its header: a group is waited for, not assumed.)
                 if (!App.timeline.isGroup) return win.later("the header of the group in common");
                 // The same with the keyboard: Tab onto a row, Return opens that group.
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("keyGroupOpen");
                 return;
             case "keyGroupOpen":
@@ -2488,7 +2594,7 @@ MainWindow {
                 // (The chat's id is set before its header: a group is waited for, not assumed.)
                 if (!App.timeline.isGroup) return win.later("the header of the group in common");
                 // The sizes: the same person in a wide window, with the rail collapsed and open.
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.sizeIndex = 0;
                 win.next("sizeOpen");
                 return;
@@ -2497,7 +2603,7 @@ MainWindow {
                 const size = win.sizes()[0];
                 win.width = size.w;
                 win.height = size.h;
-                win.globalDrawer.collapsed = !size.rail;
+                win.sideLarger(size.rail);
                 win.next("sizeOpened");
                 return;
             }
@@ -2518,22 +2624,19 @@ MainWindow {
                     if (!win.within(list)) return win.fail("the list leaves the window at " + size.w);
                 }
                 if (!win.within(win.chat) || !win.within(panel)) return win.fail("the chat page or the panel leaves the window at " + size.w + " (rail " + size.rail + ")");
-                if (size.mode === "beside") {
-                    if (!win.chat.panelBeside || win.chat.panelCovers) return win.fail("the panel should stand beside the timeline at " + size.w + ": the page is " + win.chat.width + " wide");
-                    const left = panel.mapToItem(null, 0, 0).x;
-                    const timelineRight = win.view.mapToItem(null, win.view.width, 0).x;
-                    // The timeline keeps at least 20 grid units.
+                // L7b: the page is a tab in its own group; the chat stands beside it when the window's form shows both
+                // groups (then neither runs under the other), else the page is alone in its group's place.
+                const pr = panel.mapToItem(null, 0, 0);
+                if (!win.wideScreen) {
+                    // The narrow form shows one group: the chat's (focused); the page is a tab of the all-tabs row and stays open.
+                    if (!App.layout.hasDetails) return win.fail("the page closed when the window turned narrow at " + size.w);
+                } else if (win.chatShown) {
+                    const cr = win.chat.mapToItem(null, 0, 0);
+                    const apart = pr.x + panel.width <= cr.x + 1 || cr.x + win.chat.width <= pr.x + 1;
+                    if (!apart) return win.fail("the page and the chat overlap at " + size.w + " (page " + pr.x + "+" + panel.width + ", chat " + cr.x + "+" + win.chat.width + ")");
                     if (win.view.width < win.gu * 20 - 1) return win.fail("the timeline is " + win.view.width + " wide");
-                    const composer = win.composerItem.contentItem.mapToItem(null, win.composerItem.contentItem.width, 0).x;
-                    if (timelineRight > left + 1 || composer > left + 1) return win.fail("the timeline or the composer runs under the panel");
-                    if (!win.chatShown) return win.fail("the chat is shown beside the panel");
-                    const drop = win.dropArea();
-                    const dropRight = drop.mapToItem(null, drop.width, 0).x;
-                    if (!drop.enabled || dropRight > left + 1) return win.fail("the drop area runs under the panel");
-                } else {
-                    if (win.chat.panelBeside || !win.chat.panelCovers) return win.fail("the panel should cover the chat at " + size.w + ": the page is " + win.chat.width + " wide");
-                    if (Math.abs(panel.width - win.chat.width) > 1) return win.fail("the covering panel is " + panel.width + " of " + win.chat.width);
-                    if (win.chatShown) return win.fail("the chat counts as shown under the panel");
+                } else if (win.chat.open) {
+                    return win.fail("a chat shown but not counted at " + size.w);
                 }
                 // Walk on; the panel stays open across the threshold.
                 win.sizeIndex += 1;
@@ -2544,7 +2647,7 @@ MainWindow {
                 const next = win.sizes()[win.sizeIndex];
                 win.width = next.w;
                 win.height = next.h;
-                win.globalDrawer.collapsed = !next.rail;
+                win.sideLarger(next.rail);
                 win.waits = 0;
                 return;
             }
@@ -2554,7 +2657,7 @@ MainWindow {
             case "mirrorSet":
                 win.width = 1200;
                 win.height = 800;
-                win.globalDrawer.collapsed = true;
+                win.sideLarger(false);
                 win.LayoutMirroring.enabled = true;
                 win.LayoutMirroring.childrenInherit = true;
                 win.waits = 0;
@@ -2563,23 +2666,14 @@ MainWindow {
             case "mirrorCheck": {
                 if (win.waits < 8) return win.later("the mirrored layout");
                 const panel = win.chat.panel;
-                if (!win.chat.panelOpen || !win.chat.panelBeside) return win.fail("the panel should stand beside the timeline when mirrored");
+                if (!win.chat.panelOpen) return win.fail("the page should stay open when mirrored");
                 if (!panel.LayoutMirroring.enabled) return win.fail("the panel is not mirrored: the test does not mirror");
-                const page = win.chat.mapToItem(null, 0, 0);
-                const left = panel.mapToItem(null, 0, 0).x;
-                const right = left + panel.width;
-                if (Math.abs(left - page.x) > 1) return win.fail("the mirrored panel does not stand at the page's left edge: " + (left - page.x));
-                const tl = win.view.mapToItem(null, 0, 0).x;
-                const tr = tl + win.view.width;
-                const cl = win.composerItem.contentItem.mapToItem(null, 0, 0).x;
-                const cr = cl + win.composerItem.contentItem.width;
-                const pageRight = page.x + win.chat.width;
-                if (tl < right - 1 || cl < right - 1) return win.fail("the timeline or the composer runs under the mirrored panel (timeline " + (tl - right) + ", composer " + (cl - right) + ")");
-                if (tr > pageRight + 1 || cr > pageRight + 1) return win.fail("the timeline or the composer leaves the page");
+                // L7b: the page and the chat stand in two groups; mirrored, neither runs under the other and the page's own
+                // content (its rows, the plate) is mirrored with it.
+                const pm = panel.mapToItem(null, 0, 0);
+                const cm = win.chat.mapToItem(null, 0, 0);
+                if (!(pm.x + panel.width <= cm.x + 1 || cm.x + win.chat.width <= pm.x + 1)) return win.fail("the mirrored page and chat overlap");
                 if (win.view.width < win.gu * 20 - 1) return win.fail("the mirrored timeline is " + win.view.width + " wide");
-                const drop = win.dropArea();
-                const dl = drop.mapToItem(null, 0, 0).x;
-                if (dl < right - 1) return win.fail("the drop area runs under the mirrored panel");
                 win.LayoutMirroring.enabled = false;
                 win.next("otherOpen");
                 return;
@@ -2590,12 +2684,12 @@ MainWindow {
                 if (win.chat.panelOpen && win.waits < 2) return win.later("the panel");
                 win.width = 1200;
                 win.height = 800;
-                win.globalDrawer.collapsed = true;
-                win.openConversation(PERSON);
+                win.sideLarger(false);
+                win.openFresh(PERSON);
                 win.next("otherShow");
                 return;
             case "otherShow":
-                if (App.timeline.conversationId !== PERSON || App.timeline.loading || win.waits < 6) return win.later("the person's chat");
+                if (win.waits < 3)                if (App.timeline.conversationId !== PERSON || App.timeline.loading || win.waits < 6) return win.later("the person's chat: timeline " + App.timeline.conversationId + " loading " + App.timeline.loading + " focused " + App.layout.focusedGroup + " groups " + App.layout.groupCount + " details " + App.layout.hasDetails + "/" + App.layout.detailsShown + " PERSON " + PERSON + " " + win.dumpTabs());
                 if (!win.chat.panelOpen) win.clickHeader();
                 win.next("otherDo");
                 return;
@@ -2607,16 +2701,16 @@ MainWindow {
                 win.next("otherDone");
                 return;
             case "otherDone":
-                if (App.timeline.conversationId === PERSON) return win.later("another chat to open");
+                if (App.timeline.conversationId === PERSON) return win.later("another chat to open (way " + win.how + ") focused " + App.layout.focusedGroup + " " + win.dumpTabs());
                 if (win.chat.panelOpen) return win.fail("the panel stays open over another chat (way " + win.how + ")");
                 win.how += 1;
                 if (win.how < 3) {
-                    win.openConversation(PERSON);
+                    win.openFresh(PERSON);
                     win.next("otherShow");
                     return;
                 }
                 // ---- her own page ----
-                win.openConversation(NOTE);
+                win.openFresh(NOTE);
                 win.next("noteLoad");
                 return;
             case "noteLoad":
@@ -2640,7 +2734,7 @@ MainWindow {
             // ---- the details panel of a group (people pages P2) ----
             // Who she is (the person the fixture page shows), learnt from her own page.
             case "herOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("herLoad");
                 return;
             case "herLoad":
@@ -2663,7 +2757,7 @@ MainWindow {
             case "groupOpen":
                 if (win.chat.panelOpen) return win.later("the X to close the panel");
                 win.height = 520;
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("groupHeader");
                 return;
             case "groupHeader": {
@@ -3103,7 +3197,7 @@ MainWindow {
                 return;
             }
             case "messageDone":
-                if (App.timeline.conversationId !== PERSON) return win.later("her chat to open");
+                if (App.timeline.conversationId !== PERSON) return win.later("her chat to open: tl " + App.timeline.conversationId + " focused " + App.layout.focusedGroup + " wide " + win.wideScreen + " " + win.dumpTabs() + " focus " + win.focusName());
                 if (win.chat.panelOpen) return win.fail("the panel stays open over her chat");
                 win.next("bwOpen");
                 return;
@@ -3112,8 +3206,8 @@ MainWindow {
             case "bwOpen":
                 win.width = 1200;
                 win.height = 900;
-                win.globalDrawer.collapsed = true;
-                win.openConversation(THE_GROUP);
+                win.sideLarger(false);
+                win.openFresh(THE_GROUP);
                 win.waits = 0;
                 win.next("bwHeader");
                 return;
@@ -3125,7 +3219,7 @@ MainWindow {
                 return;
             case "bwGroup": {
                 if (!win.panelReady() || win.groupLoads <= win.loadsBefore || win.chat.panel.level !== "group" || win.waits < 3) return win.later("the group page, wide");
-                if (!win.chat.panelBeside) return win.fail("the panel should stand beside the timeline in the wide window");
+                if (!App.layout.chatShown(App.layout.detailsOrigin)) return win.fail("the page should stand beside its chat (two groups) in the wide window");
                 const flick = win.shown("groupScroll").contentItem;
                 flick.contentY = Math.max(0, flick.contentHeight - flick.height);
                 win.next("bwShowAll");
@@ -3269,7 +3363,7 @@ MainWindow {
             // member's page was open (not row 0), and the next "Show All" starts at the top with no current row.
             case "mlOpen":
                 win.height = 420;
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("mlHeader");
                 return;
             case "mlHeader":
@@ -3383,9 +3477,9 @@ MainWindow {
                 }
                 win.width = 1200;
                 win.height = 900;
-                win.globalDrawer.collapsed = true;
+                win.sideLarger(false);
                 win.snCpu = App.threadCpuMs();
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("snRows");
                 return;
             case "snRows": {
@@ -3556,6 +3650,14 @@ MainWindow {
                 if (!win.snMoved) {
                     // Put it where its corner lies on the middle of the name (or of the picture).
                     win.snMoved = true;
+                    // The message menu grows with its entries, and one that does not fit below the sender's
+                    // picture is pushed back into the window or flipped above it (Fusion's menu has margins 0),
+                    // off the picture. What is under its corner does not depend on its height: such a menu is
+                    // made shorter (its list scrolls) and gets its own height back when it closes.
+                    const top = rect.y + rect.h / 2 - (blank.y - at.y);
+                    if (i === 0 && top + item.height > win.height) {
+                        popup.height = Math.floor(win.height - top - 2);
+                    }
                     popup.x += rect.x + rect.w / 2 - blank.x;
                     popup.y += rect.y + rect.h / 2 - blank.y;
                     win.snSeen = "";
@@ -3582,6 +3684,10 @@ MainWindow {
                     win.imageViewer.close();
                 }
                 win.snPopupFor(i).close();
+                if (i === 0) {
+                    // The height a shorter menu was given (above) goes: undefined resets it to its own.
+                    win.snPopupFor(i).height = undefined;
+                }
                 if (win.snTarget === 0) {
                     win.snTarget = 1;
                 } else {
@@ -4489,7 +4595,7 @@ MainWindow {
             // A 1:1 chat has no sender entry.
             case "smDirect":
                 if (win.chat.panelOpen) return win.later("the X to close the panel");
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("smDirectRows");
                 return;
             case "smDirectRows": {
@@ -4517,8 +4623,8 @@ MainWindow {
             case "mdOpen":
                 win.width = 1200;
                 win.height = 900;
-                win.globalDrawer.collapsed = true;
-                win.openConversation(ALBUMS);
+                win.sideLarger(false);
+                win.openFresh(ALBUMS);
                 win.next("mdHeader");
                 return;
             case "mdHeader": {
@@ -4576,11 +4682,11 @@ MainWindow {
                 if (!v || !v.opened || !v.shown) return win.later("the viewer shows the square's picture");
                 if (win.viewersOpened !== win.viewersBefore + 1) return win.fail("one click opened " + (win.viewersOpened - win.viewersBefore) + " viewers");
                 if (v.attachment !== win.mdFirst) return win.fail("the viewer shows another picture than the square");
-                // The square lies under the viewer's picture: a click there keeps the viewer open and opens nothing more.
-                const square = win.findAll(win.chat.panel, c => c.objectName === "mediaSquare" && c.visible)[0];
-                const at = square.mapToItem(null, square.width / 2, square.height / 2);
-                if (!win.inside(win.viewerPicture(v), at.x, at.y, 0)) return win.fail("the square does not lie under the viewer's picture: " + JSON.stringify(win.viewerPicture(v)));
-                win.clickWindow(at.x, at.y);
+                // (L8a: the viewer is the tab after the details tab, in its group; the page and its squares are hidden under it.)
+                // A click on the viewer's picture keeps it open and opens nothing more.
+                const pic = win.viewerPicture(v);
+                if (App.layout.detailsShown || win.chat.panelOpen) return win.fail("the page stands on screen beside the viewer tab: shown " + App.layout.detailsShown + " group " + App.layout.detailsGroup + " viewer group " + App.layout.viewerGroup + " focused " + App.layout.focusedGroup + " panelOpen " + win.chat.panelOpen);
+                win.clickWindow(pic.x + pic.w / 2, pic.y + pic.h / 2);
                 win.next("mdStays");
                 return;
             }
@@ -4784,7 +4890,7 @@ MainWindow {
             case "mdPanelClosed":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes the panel");
                 if (App.personMedia.count !== 0 || App.personMedia.loaded) return win.fail("the section's model is filled although no page is on screen");
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("mdGroupSend");
                 return;
             case "mdGroupSend":
@@ -4964,6 +5070,8 @@ MainWindow {
                 if (win.imageViewer !== null && win.imageViewer.visible) return win.later("Escape closes the viewer");
                 if (!win.chat.panelOpen) return win.fail("the Escape that closed the viewer closed the panel too");
                 win.viewersBefore = win.viewersOpened;
+                // (L8a: the viewer opens after the focused group's shown tab; the page's tab is the one this step lets it cover.)
+                if (App.layout.detailsGroup !== 0) App.layout.focus(App.layout.detailsGroup);
                 MediaActions.view(win.mdFirst, win.mdFull, false, true, win.mdMessage + 1000000);
                 win.next("mdUnknown");
                 return;
@@ -4988,7 +5096,7 @@ MainWindow {
                 if (win.waits < 8) return win.later("the mirrored layout");
                 const panel = win.chat.panel;
                 const squares = win.findAll(panel, c => c.objectName === "mediaSquare" && c.visible);
-                if (squares.length < 1 || squares.length > 2) return win.fail("her section shows " + squares.length + " squares; the test needs one or two");
+                if (squares.length < 1 || squares.length > 2) return win.fail("her section shows " + squares.length + " squares; the test needs one or two: detailsShown " + App.layout.detailsShown + " viewerShown " + App.layout.viewerShown + " panelOpen " + win.chat.panelOpen + " panel visible " + panel.visible + " level " + panel.level + " focused " + App.layout.focusedGroup + " rows " + win.dumpGroups());
                 const margin = Kirigami.Units.largeSpacing;
                 const q = squares[0].mapToItem(panel, 0, 0);
                 if (!panel.LayoutMirroring.enabled) return win.fail("the panel is not mirrored: the test does not mirror");
@@ -5173,7 +5281,8 @@ MainWindow {
                 return;
             case "mdAlbumMore": {
                 if (App.composer.preparing !== 0) return win.later("the core stores the picture");
-                const sq = win.findAll(win.chat.panel, c => c.objectName === "mediaSquare" && c.visible);
+                // (L8a: the page stands hidden under the viewer tab; its squares are there, not visible.)
+                const sq = win.findAll(win.chat.panel, c => c.objectName === "mediaSquare");
                 // The section moved on (the new picture is the first square, the sixth picture of the album is none any
                 // more), and a second passes for a viewer that would close on it.
                 if (sq.some(q => q.attachment === win.mdFirst) || sq.length !== 6 || win.waits < 25) return win.later("the section moves on without the viewer's picture");
@@ -5198,7 +5307,7 @@ MainWindow {
                 return;
             // ---- P5a: the safety number of a person (the level "safety" above her page) ----
             case "svOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("svHeader");
                 return;
             case "svHeader": {
@@ -5381,7 +5490,7 @@ MainWindow {
             // The stacking rule: a sender clicked with group,person,safety on top gives group,person.
             case "svGroup":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("svGroupHeader");
                 return;
             case "svGroupHeader":
@@ -5438,7 +5547,7 @@ MainWindow {
             // The QR code carries the scannable BYTES of the number on screen (critic M6, F11): the item's content is
             // those bytes (not a string), and the grabbed card is decoded by the Rust side after the run (quircs).
             case "svQrOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("svQrHeader");
                 return;
             case "svQrHeader":
@@ -5505,7 +5614,7 @@ MainWindow {
             // new one lets the text go.
             case "svChanged":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(KEYPEER);
+                win.openFresh(KEYPEER);
                 win.next("svChangedChat");
                 return;
             case "svChangedChat":
@@ -5770,7 +5879,7 @@ MainWindow {
             // its row; Confirm (an approval of the number on screen) lets the text go and the level offers Mark only.
             case "svDefOpen":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(DEFPEER);
+                win.openFresh(DEFPEER);
                 win.next("svDefChat");
                 return;
             case "svDefChat":
@@ -5979,7 +6088,7 @@ MainWindow {
                 return;
             // ---- P5b: Copy Link (right under View Safety Number); the URL never passes through QML ----
             case "lkOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("lkHeader");
                 return;
             case "lkHeader":
@@ -6032,7 +6141,7 @@ MainWindow {
             // ever said to be shown): the button is disabled, the quiet line says why, and a click copies nothing.
             case "lkHiddenOpen":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(DEFPEER);
+                win.openFresh(DEFPEER);
                 win.next("lkHiddenHeader");
                 return;
             case "lkHiddenHeader":
@@ -6078,7 +6187,7 @@ MainWindow {
                 return;
             // ---- P5c: Share Contact… (right under Copy Link); "Pick, then Send" (SC2); Rust holds whose card it is ----
             case "shOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("shHeader");
                 return;
             case "shHeader":
@@ -6465,7 +6574,7 @@ MainWindow {
             // A person whose number the page may not show (DEFPEER, never said): disabled, the reason, no picker.
             case "shHiddenOpen":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(DEFPEER);
+                win.openFresh(DEFPEER);
                 win.next("shHiddenHeader");
                 return;
             case "shHiddenHeader":
@@ -6509,7 +6618,7 @@ MainWindow {
             // fails with two looks.
             case "pjOpen":
                 win.pjHeight = win.height;
-                win.openConversation(ALBUMS);
+                win.openFresh(ALBUMS);
                 win.next("pjHeader");
                 return;
             case "pjHeader":
@@ -6580,7 +6689,7 @@ MainWindow {
             // ORDERED (the core runs the commands of a chat in order: a stray command sent before the one we wait for
             // would be a second notice by the time the last one is there), not timed.
             case "tpOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("tpHeader");
                 return;
             case "tpHeader":
@@ -6987,7 +7096,7 @@ MainWindow {
                 return;
             // ---- F1: a person's about text and a group's description are selectable, with links in an accepted chat ----
             case "dxOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("dxHeader");
                 return;
             case "dxHeader":
@@ -7326,7 +7435,7 @@ MainWindow {
             // accepted.
             case "dxGroupOpen":
                 if (win.chat.panelOpen || win.waits < 3) return win.later("the X closes her page");
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("dxGroupHeader");
                 return;
             case "dxGroupHeader":
@@ -7482,7 +7591,7 @@ MainWindow {
                 return;
             // 13. The group's chat deleted with a member's page on top: the panel goes, and no script error.
             case "delOpen":
-                win.openConversation(THE_GROUP);
+                win.openFresh(THE_GROUP);
                 win.next("delHeader");
                 return;
             case "delHeader":
@@ -7519,7 +7628,7 @@ MainWindow {
                 return;
             // The chat deleted while its panel is open takes the panel away (and with it the page).
             case "deleteOpen":
-                win.openConversation(PERSON);
+                win.openFresh(PERSON);
                 win.next("deleteShow");
                 return;
             case "deleteShow":
@@ -7545,8 +7654,8 @@ MainWindow {
                 // ---- back to the narrow window and the timer chat ----
                 win.width = 520;
                 win.height = 760;
-                win.globalDrawer.collapsed = true;
-                win.openConversation(TIMER);
+                win.sideLarger(false);
+                win.openFresh(TIMER);
                 win.next("personRestore");
                 return;
             case "personRestore":

@@ -75,6 +75,10 @@ pub(crate) struct Looked {
     pub look: Look,
     /// A clean of it failed: the verdict asks as if the network cleaned nothing (critic F13).
     pub clean_failed: bool,
+    /// Whether the movie plan (`kourier_media::plan_movie_clean`) can clean it, made at plan time
+    /// (M1): `None` = not asked yet, or not answered within its time (asked again). The import
+    /// never reads it.
+    pub cleanable: Option<bool>,
 }
 
 #[derive(Default)]
@@ -116,6 +120,7 @@ impl LookCache {
         let looked = Looked {
             look: look_noted(file, meta.len()),
             clean_failed: false,
+            cleanable: None,
         };
         if let Some(key) = key
             && looked.look != Look::Unreadable
@@ -139,16 +144,14 @@ impl LookCache {
             (look, kept) => Looked {
                 look,
                 clean_failed: kept.is_some_and(|k| k.clean_failed && k.look == look),
+                cleanable: None,
             },
         }
     }
 
-    /// Remembers that a clean of the file failed, so the next verdict asks (critic F13; M1
-    /// calls it when its clean at import fails).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M1 marks a failed clean (critic F13)")
-    )]
+    /// Remembers that a clean of the file failed, so the next verdict asks (critic F13; the
+    /// import calls it when its movie plan refuses a located file). It replaces whatever was
+    /// kept under the key, a `cleanable` that said yes included.
     pub(crate) fn mark_clean_failed(&self, meta: &Metadata, look: Look) {
         if let Some(key) = FileKey::of(meta) {
             self.insert(
@@ -156,8 +159,22 @@ impl LookCache {
                 Looked {
                     look,
                     clean_failed: true,
+                    cleanable: Some(false),
                 },
             );
+        }
+    }
+
+    /// Keeps the answer of the movie plan for the file whose kept look is `look` (M1, plan time).
+    /// Nothing is kept for a key the cache does not hold or holds with another look.
+    pub(crate) fn set_cleanable(&self, meta: &Metadata, look: Look, cleanable: bool) {
+        if let Some(key) = FileKey::of(meta) {
+            let mut inner = self.lock();
+            if let Some(kept) = inner.map.get_mut(&key)
+                && kept.look == look
+            {
+                kept.cleanable = Some(cleanable);
+            }
         }
     }
 
@@ -188,8 +205,20 @@ impl LookCache {
                 Looked {
                     look,
                     clean_failed: false,
+                    cleanable: None,
                 },
             );
+        }
+    }
+
+    /// Puts a whole entry under the key of `meta` (tests plant a stale answer of the movie plan).
+    #[cfg(test)]
+    pub(crate) fn plant_looked(&self, meta: &Metadata, looked: Looked) {
+        if let Some(key) = FileKey::of(meta) {
+            let mut inner = self.lock();
+            if inner.map.insert(key, looked).is_none() {
+                inner.order.push_back(key);
+            }
         }
     }
 
@@ -246,6 +275,7 @@ mod tests {
                 Looked {
                     look: Look::None,
                     clean_failed: false,
+                    cleanable: None,
                 },
             );
         }

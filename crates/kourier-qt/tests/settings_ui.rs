@@ -127,7 +127,7 @@ MainWindow {
 
     Instantiator {
         id: rows
-        model: App.timeline
+        model: App.paneTimeline(0)
         delegate: QtObject {
             required property string kind
             required property var blocks
@@ -168,6 +168,13 @@ MainWindow {
             }
         }
         return ids;
+    }
+
+    // The Settings tab moves into a new group at the right of the chat's.
+    function splitSettings(): void {
+        const rows = JSON.parse(App.layout.rowsOf(App.layout.focusedGroup));
+        const tab = rows.find(r => r.kind === "settings");
+        if (tab !== undefined) App.layout.split(tab.tab, App.layout.focusedGroup, "right");
     }
 
     // Whether the open timeline has a message with `text`.
@@ -265,6 +272,8 @@ MainWindow {
                 if (win.shows(GONE)) return win.later("the message whose time is up is hidden");
                 if (!win.shows("This one is gone in a week.")) return win.fail("only the message whose time is up goes");
                 win.openSettings();
+                // Settings is a tab: it stands in a group of its own, so the chat stays on screen beside it (the rows below follow pane 0).
+                win.splitSettings();
                 win.next("page");
                 return;
             case "page": {
@@ -472,13 +481,26 @@ MainWindow {
                 const combo = win.find(win.settingsPage, i => i.objectName === "locationFiles");
                 if (App.settings.locationFiles !== 2 || combo.currentIndex !== 2) return win.later("the choice is never send (" + App.settings.locationFiles + ")");
                 if (combo.currentText !== "Never send") return win.fail("the shown choice: " + combo.currentText);
-                if (combo.description !== "Such files stay in the list; everything else is sent.") return win.fail("the never sentence: " + combo.description);
+                if (combo.description !== "Files Kourier cannot clean stay in the list; everything else is sent.") return win.fail("the never sentence: " + combo.description);
+                App.settings.locationFiles = 1;
+                win.next("location always");
+                return;
+            }
+            case "location always": {
+                const combo = win.find(win.settingsPage, i => i.objectName === "locationFiles");
+                if (combo.currentIndex !== 1) return win.later("the choice is always send");
+                if (combo.description !== "Files Kourier cannot clean are sent with their location, without a question.") return win.fail("the always sentence: " + combo.description);
+                App.settings.locationFiles = 2;
+                win.next("location never again");
+                return;
+            }
+            case "location never again":
+                if (App.settings.locationFiles !== 2) return win.later("the choice is never send again");
                 win.quiet += 1;
                 if (win.quiet < 10) return;
                 win.quiet = 0;
                 win.next("forward");
                 return;
-            }
             case "forward": {
                 // "Forward to another account as" (Chats): the header look by default, chosen with the keyboard.
                 const combo = win.find(win.settingsPage, i => i.objectName === "forwardLook");

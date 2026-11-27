@@ -242,7 +242,8 @@ MainWindow {
         case "confirm": {
             if (!win.asking()) return win.later("the question");
             if (!win.replaceDialog.armed) return win.later("the confirming button acts");
-            if (!win.globalDrawer.rail) return win.fail("the drawer is not a rail in a wide window: the case tests nothing");
+            win.showSide("accounts");
+            if (!win.stripShown || !win.accountsShownNow) return win.fail("the strip and the Accounts view do not stand in a wide window: the case tests nothing");
             const b = win.replaceDialog.confirmButton;
             console.warn("review: " + convs.count + " chats, a chat open; confirming the replacement of the only account");
             win.click(b, b.width / 2, b.height / 2);
@@ -265,8 +266,8 @@ MainWindow {
             // is a modal one and disabled; the replacement's link page is the last page. A
             // timer that never flips fails here, as the old flip in the same moment crashed.
             if (App.hasAccounts) return win.fail("an account is shown while the replacement waits at its code");
-            if (!win.globalDrawer.modal) return win.fail("the drawer is still a rail with no account: it never followed hasAccounts");
-            if (win.globalDrawer.enabled) return win.fail("the drawer is still enabled with no account");
+            if (win.stripShown) return win.fail("the strip still stands with no account: it never followed hasAccounts");
+            if (win.globalDrawer.enabled || win.globalDrawer.accountsShown) return win.fail("the drawer is still enabled with no account");
             if (!win.linking()) return win.fail("the replacement's link page is not the last page");
             console.warn("review: the window lived on for three seconds after the only account was removed");
             Qt.exit(0);

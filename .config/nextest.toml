@@ -72,6 +72,17 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 filter = "test(=crash::kill_at_every_point_gives_the_uncrashed_state) | test(=attachments_crash::kills_anywhere_in_the_attachment_pipeline_give_the_uncrashed_state) | test(=calls::one_to_one_calls_are_reported_and_never_answered) | test(=robustness::a_dropped_socket_is_reopened_with_growing_delays_and_at_once_on_a_network_change) | test(=history_rules_review::review_unread_history_rows_converge_in_any_order) | test(=calls::group_calls_are_reported_and_never_answered) | test(=history_import::the_core_gets_nothing_before_the_last_byte_of_the_archive_was_checked) | test(=signal_modifiers::a_timer_set_from_either_side_expires_messages_on_time) | test(=signal_attachments::attachments_travel_both_ways_byte_identical_and_never_rest_in_plaintext) | test(=history_transfer::the_wait_for_the_phone_ends_at_its_deadline)"
 priority = 50
 
+# The ingest RATE (a throughput bound in a debug build, slow set) gets the machine to itself: it
+# takes every test slot (`threads-required`), and the top priority starts it FIRST, while all slots
+# are free, so it costs about 8 s of wall time and no other test waits behind a half-empty machine.
+# Alone on the builder it commits 1,267-1,826 messages/s (5 runs, load 15, 2026-11-19); beside the
+# full ci's other tests it fell to 497 (lane m1m2's landing ci), 301 and "lost to the load" before
+# (notes/kourier/tests-and-ci.md). Load from OUTSIDE the run (another checkout's build) still counts.
+[[profile.default.overrides]]
+filter = "test(=signal_core::five_thousand_queued_messages_ingest_at_500_per_second)"
+threads-required = "num-test-threads"
+priority = 100
+
 # Per-test times of the last run (target/nextest/default/junit.xml): where the minutes go.
 [profile.default.junit]
 path = "junit.xml"

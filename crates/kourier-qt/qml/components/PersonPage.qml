@@ -15,6 +15,8 @@ import app.kourier
 Item {
     id: root
     required property TimelineModel chatModel
+    // The chat the details tab was opened from (0: none).
+    property real originChat: 0
 
     readonly property var person: App.person
     // The page has arrived (an empty map before).
@@ -114,7 +116,7 @@ Item {
     // Message opens her chat, unless it is the open one; her timer is her chat's, open or not
     // (the viewmodel offers none for a chat the user deleted).
     readonly property bool timerShown: root.loaded && root.person.chat !== 0 && root.person.timers.length > 0
-    readonly property bool messageShown: root.loaded && root.person.chat !== 0 && root.person.chat !== root.chatModel.conversationId
+    readonly property bool messageShown: root.loaded && root.person.chat !== 0 && root.person.chat !== root.originChat
     readonly property bool groupsShown: root.loaded && root.person.groups.length > 0
     // The groups in common as the rows were last made from. `App.person` is a new map at every
     // refresh (a profile, a contact, a group changing), and a model that is a new array each time
@@ -319,7 +321,7 @@ Item {
                 visible: root.messageShown && !root.allGroups
                 x: Kirigami.Units.largeSpacing
                 width: parent.width - Kirigami.Units.largeSpacing * 2
-                icon.name: "mail-message-new"
+                icon.name: Icons.message
                 text: L10n.i18nc("@action:button open the chat with this person", "Message")
                 onClicked: root.chatRequested(root.person.chat)
             }

@@ -101,6 +101,8 @@ const MEDIA_MIMES: &[&str] = &[
     "video/quicktime",
     "video/webm",
     "video/x-matroska",
+    "video/3gpp",
+    "video/3gpp2",
     "audio/mpeg",
     "audio/mp4",
     "audio/aac",
@@ -311,6 +313,8 @@ mod tests {
         assert!(!AttachRules::default().any());
         assert!(is_media_mime("Image/PNG") && is_media_mime("audio/ogg"));
         assert!(is_media_mime("video/webm; codecs=vp9"));
+        // L5: the 3GP types are in the table, so their copy is named after the type.
+        assert!(is_media_mime("video/3gpp") && is_media_mime("Video/3GPP2"));
         assert!(!is_media_mime("application/pdf"));
         assert!(!is_media_mime("image/svg+xml"), "scriptable: asks first");
         // Unknown subtypes keep the sender's extension on the copy: they ask first too.

@@ -180,7 +180,18 @@ impl qobject::App {
             PageName::List => call("showList")?,
             PageName::Settings => call("openSettings")?,
             PageName::Chat => {
-                let id = pinned(self.timeline).map_or(0, |t| *t.conversation_id());
+                let mut id = pinned(self.timeline).map_or(0, |t| *t.conversation_id());
+                if id == 0 {
+                    // (Settings is a tab: while it is the focused group's shown tab no chat is, and the
+                    // group's own chat tab comes back.)
+                    id = self
+                        .layout
+                        .focused_group()
+                        .tabs
+                        .iter()
+                        .find_map(|t| t.kind.chat().map(|c| c.0))
+                        .unwrap_or(0);
+                }
                 if id == 0 {
                     return Err(DevError::NotFound("no conversation is open".into()));
                 }

@@ -333,7 +333,7 @@ RowLayout {
         sourceComponent: QQC2.ToolButton {
             objectName: "fileSave"
             focusPolicy: Qt.NoFocus
-            icon.name: "document-save-as"
+            icon.name: Icons.save
             display: QQC2.AbstractButton.IconOnly
             text: L10n.i18nc("@action:button", "Save As…")
             QQC2.ToolTip.visible: hovered

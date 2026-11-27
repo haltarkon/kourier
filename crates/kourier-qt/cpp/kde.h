@@ -44,8 +44,10 @@ bool hasInstalledIcon(const QString& name);
 // What KDE sets up for a Kirigami application (`KirigamiAppDefaults::apply`): the Qt Quick
 // Controls style when neither the platform theme nor `QT_QUICK_CONTROLS_STYLE` chose one,
 // Breeze as the fallback icon theme, and a colour scheme that follows the desktop also outside
-// Plasma. Then the window icon, by its theme name `iconName` (empty: none; looking up a
-// name the theme lacks is slow). Call it right after the application object was created.
+// Plasma; the bundled action icons (`icons/breeze/actions/16`) as the icon theme's fallback
+// search path.
+// Then the window icon, by its theme name `iconName` (empty: none; looking up a name the theme
+// lacks is slow). Call it right after the application object was created.
 void applyDefaults(const QString& iconName);
 
 // The window icon from a file (a resource path): for a run that is not installed, whose icon

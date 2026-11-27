@@ -389,6 +389,18 @@ impl Net {
             .find(|c| m.is_online(*c) && m.device_of(*c) == Some(device))
     }
 
+    /// The connector's NEWEST connection, when it serves device `device` and finished the
+    /// handshake, open or closed since: the actor's thread may finish the handshake, send and be
+    /// closed by the server before a test thread looks, so "is online now" can miss it for good.
+    /// Only the newest one counts, so a wait for a reconnect never takes an older socket.
+    pub fn newest_logged_in(&self, device: u64) -> Option<ConnId> {
+        let m = &self.0.mediator;
+        lock(&self.0.opened)
+            .last()
+            .copied()
+            .filter(|c| m.handshake_done(*c) && m.device_of(*c) == Some(device))
+    }
+
     /// Waits until `done` holds, re-checked after every change of the fake (a frame of a client, a
     /// script call), for at most `within` on tokio's clock (the PAUSED clock in the tests: no wall
     /// time). Whether it held.

@@ -15,10 +15,41 @@ import app.kourier
 // one sentence that says what it means for the reader: who can still read the message when
 // the computer is opened without a network, and what a wrong clock can cost.
 FormCard.FormCardPage {
+    // The About page while it is open: the Settings tab shows it in place of this page (no page row inside a
+    // group), with a Back action in the group's toolbar.
+    property Item about: null
+    function showAbout(): void {
+        if (page.about === null) {
+            page.about = aboutPage.createObject(page);
+        }
+    }
+    function closeAbout(): void {
+        const gone = page.about;
+        page.about = null;
+        if (gone !== null) {
+            gone.destroy();
+        }
+    }
+    // The chat list's position chosen as the person sees it (`right`: at the visual right).
+    function askSideEdge(right: bool): void {
+        const mirrored = sidePlace.rtlApp;
+        App.layout.setSideEdge(right !== mirrored ? "right" : "left");
+    }
     id: page
 
     title: L10n.i18nc("@title", "Settings")
     Kirigami.ColumnView.fillWidth: true
+    // The group's toolbar shows these: Back out of About.
+    actions: [
+        Kirigami.Action {
+            objectName: "aboutBack"
+            icon.name: "go-previous"
+            text: L10n.i18nc("@action:button", "Back")
+            visible: page.about !== null
+            enabled: page.about !== null
+            onTriggered: page.closeAbout()
+        }
+    ]
 
     // A group of settings: Kirigami Add-ons' card, and in a high-contrast scheme a solid frame
     // over it (the card's own border is a faint mix of its background and text, and in a dark
@@ -359,6 +390,20 @@ FormCard.FormCardPage {
             onMoved: commitTimer.restart()
         }
         FormCard.FormDelegateSeparator {}
+        FormCard.FormComboBoxDelegate {
+            id: sidePlace
+            objectName: "side-edge"
+            // The edge the person sees (a right-to-left application draws the logical edges mirrored).
+            readonly property var application: Qt.application
+            readonly property bool rtlApp: sidePlace.application.layoutDirection === Qt.RightToLeft
+            readonly property bool visualRight: (App.layout.sideAt === "right") !== sidePlace.rtlApp
+            text: L10n.i18nc("@label:listbox", "Chat list position")
+            description: L10n.i18nc("@info", "Where the side bar and the chat list stand in the window.")
+            model: [L10n.i18nc("@item:inlistbox chat list position", "Left"), L10n.i18nc("@item:inlistbox chat list position", "Right")]
+            currentIndex: sidePlace.visualRight ? 1 : 0
+            onActivated: index => page.askSideEdge(index === 1)
+        }
+        FormCard.FormDelegateSeparator {}
         FormCard.FormSwitchDelegate {
             objectName: "tint-rows"
             text: L10n.i18nc("@option:check", "Tint chats with their account's color")
@@ -665,7 +710,7 @@ FormCard.FormCardPage {
         FormCard.FormComboBoxDelegate {
             objectName: "locationFiles"
             text: L10n.i18nc("@label:listbox", "Files with location data")
-            description: [L10n.i18nc("@info", "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged."), L10n.i18nc("@info", "Such files are sent with their location, without a question."), L10n.i18nc("@info", "Such files stay in the list; everything else is sent.")][Math.max(0, Math.min(2, App.settings.locationFiles))]
+            description: [L10n.i18nc("@info", "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged."), L10n.i18nc("@info", "Files Kourier cannot clean are sent with their location, without a question."), L10n.i18nc("@info", "Files Kourier cannot clean stay in the list; everything else is sent.")][Math.max(0, Math.min(2, App.settings.locationFiles))]
             model: [L10n.i18nc("@item:inlistbox", "Ask each time"), L10n.i18nc("@item:inlistbox", "Always send"), L10n.i18nc("@item:inlistbox", "Never send")]
             currentIndex: App.settings.locationFiles
             onActivated: index => App.settings.locationFiles = index
@@ -992,9 +1037,7 @@ FormCard.FormCardPage {
             icon.name: Style.appIcon
             text: L10n.i18nc("@action:button", "About Kourier")
             description: L10n.i18nc("@info the application's version", "Version %1", App.version)
-            // (An object with a visual parent, not the Component: the page stack would create
-            // it outside the scene and Qt warns.)
-            onClicked: page.Kirigami.PageStack.push(aboutPage.createObject(page))
+            onClicked: page.showAbout()
         }
     }
 

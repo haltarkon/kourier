@@ -92,14 +92,18 @@ Item {
             horizontalAlignment: Text.AlignHCenter
         }
 
-        Kirigami.Icon {
+        // Made only for a name without initials (most avatars never show it).
+        Loader {
             anchors.centerIn: parent
-            width: Math.round(parent.width * 0.5)
-            height: width
+            active: root.glyph
             visible: root.glyph
-            source: "user"
-            color: root.placeholderColor
-            isMask: true
+            sourceComponent: Kirigami.Icon {
+                width: Math.round(placeholder.width * 0.5)
+                height: width
+                source: "user"
+                color: root.placeholderColor
+                isMask: true
+            }
         }
     }
 
@@ -117,18 +121,22 @@ Item {
     }
 
     // Note to self: a bookmark-like glyph on the accent color.
-    Rectangle {
+    // The self chat's plate: made only for it.
+    Loader {
         anchors.fill: parent
+        active: root.selfChat
         visible: root.selfChat
-        radius: root.cornerRadius
-        color: Kirigami.Theme.highlightColor
-        Kirigami.Icon {
-            anchors.centerIn: parent
-            width: parent.width * 0.5
-            height: width
-            source: "bookmarks"
-            color: Kirigami.Theme.highlightedTextColor
-            isMask: true
+        sourceComponent: Rectangle {
+            radius: root.cornerRadius
+            color: Kirigami.Theme.highlightColor
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: parent.width * 0.5
+                height: width
+                source: "bookmarks"
+                color: Kirigami.Theme.highlightedTextColor
+                isMask: true
+            }
         }
     }
 

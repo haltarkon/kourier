@@ -6,8 +6,9 @@
 //! - Ctrl+K (and the platform's Find, Ctrl+F) puts the keyboard in the conversation list's
 //!   search field; Enter there opens the first chat that matches and the composer takes the
 //!   keyboard (the quick switch);
-//! - Alt+Down / Ctrl+Tab open the next chat of the list, Alt+Up / Ctrl+Shift+Tab the one
-//!   above (the ends do not wrap), also while the composer has the keyboard;
+//! - Alt+Down opens the next chat of the list, Alt+Up the one above (the ends do not wrap), also
+//!   while the composer has the keyboard; Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PgDn and Ctrl+PgUp are the
+//!   workbench's tab keys (L6a) and change nothing with one tab in the group;
 //! - a dialog has the keyboard to itself: the chat keys do nothing while one is open;
 //! - Ctrl+, opens the settings; Ctrl+Q asks the application to quit (`closedForGood`);
 //! - the tab order of the window is the search field, the conversations, the way into the
@@ -226,16 +227,20 @@ MainWindow {
             return;
         case "previous-opened":
             if (App.timeline.conversationId !== win.first) return win.later("Alt+Up opens the previous chat");
+            // The tab keys are not the list's any more: with one tab in the group Ctrl+Tab, Ctrl+Shift+Tab,
+            // Ctrl+PgDn and Ctrl+PgUp change nothing and open no switcher (the list keeps Alt+Up and Alt+Down).
             win.key(Qt.Key_Tab, Qt.ControlModifier);
+            win.key(Qt.Key_Tab, Qt.ControlModifier | Qt.ShiftModifier);
+            win.key(Qt.Key_PageDown, Qt.ControlModifier);
+            win.key(Qt.Key_PageUp, Qt.ControlModifier);
             win.next("ctrl-tab");
             return;
         case "ctrl-tab":
-            if (App.timeline.conversationId !== win.second) return win.later("Ctrl+Tab opens the next chat");
-            win.key(Qt.Key_Tab, Qt.ControlModifier | Qt.ShiftModifier);
-            win.next("ctrl-shift-tab");
-            return;
-        case "ctrl-shift-tab":
-            if (App.timeline.conversationId !== win.first) return win.later("Ctrl+Shift+Tab opens the previous chat");
+            win.waits += 1;
+            if (win.waits < 10) return;
+            if (App.timeline.conversationId !== win.first) return win.fail("a tab key of the group stepped the list to " + App.timeline.conversationId);
+            if (win.tabSwitch.visible) return win.fail("the switcher opened for a group of one tab");
+            if (!win.composerField().activeFocus) return win.fail("the tab keys moved the keyboard out of the composer");
             // The first row has no row above it: nothing happens, nothing wraps.
             win.key(Qt.Key_Up, Qt.AltModifier);
             win.next("top");
@@ -435,7 +440,10 @@ MainWindow {
         case "menu-f10-open": {
             const page = win.pageStack.get(0);
             if (!page.rowMenu.opened) return win.later("Shift+F10 opens the menu of the current row");
+            // (A chat is open and this one has no tab: "Open to the Side" is the menu's first entry, "Mark as Read"
+            // the next. The step used to land on the first entry, which opened the chat beside and read it.)
             win.key(Qt.Key_Down, Qt.NoModifier);
+            if (page.openBesideEntry.visible) win.key(Qt.Key_Down, Qt.NoModifier);
             win.key(Qt.Key_Return, Qt.NoModifier);
             win.next("menu-marked");
             return;
@@ -488,7 +496,7 @@ MainWindow {
             return;
         }
         case "settings":
-            if (win.settingsPage === null || win.pageStack.lastItem !== win.settingsPage) return win.later("Ctrl+, opens the settings");
+            if (win.settingsPage === null || !win.settingsOpen) return win.later("Ctrl+, opens the settings");
             win.next("settings-names");
             return;
         case "settings-names": {

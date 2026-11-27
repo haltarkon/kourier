@@ -708,7 +708,7 @@ Item {
                     onImplicitWidthChanged: root.measure()
 
                     Kirigami.Icon {
-                        source: "mail-forward"
+                        source: Icons.forward
                         width: Kirigami.Units.iconSizes.small
                         height: Kirigami.Units.iconSizes.small
                         color: root.subtleInk
@@ -1138,7 +1138,7 @@ Item {
         QQC2.ToolButton {
             visible: root.actions.reply && !toolbar.compact
             focusPolicy: Qt.NoFocus
-            icon.name: "mail-reply-sender"
+            icon.name: Icons.reply
             display: QQC2.AbstractButton.IconOnly
             text: L10n.i18nc("@action:button", "Reply")
             QQC2.ToolTip.visible: hovered
@@ -1155,7 +1155,7 @@ Item {
                 objectName: "saveButton"
                 readonly property var ids: root.saveList()
                 focusPolicy: Qt.NoFocus
-                icon.name: "document-save-as"
+                icon.name: Icons.save
                 display: QQC2.AbstractButton.IconOnly
                 text: ids.length > 1 ? L10n.i18nc("@action:button", "Save All…") : L10n.i18nc("@action:button", "Save As…")
                 QQC2.ToolTip.visible: hovered

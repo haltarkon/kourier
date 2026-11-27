@@ -26,6 +26,7 @@ use kourier_viewmodel::conversations::BannerKind;
 use kourier_viewmodel::core_source::PaneChanges;
 use kourier_viewmodel::diff::ListOp;
 use kourier_viewmodel::i18n::trc;
+use kourier_viewmodel::layout::{self, At, How, Layout, MAX_GROUPS, PaneOp, TabId, TabKind};
 use kourier_viewmodel::login::{NetworkEntry, network_choices, privacy_note, welcome_footnote};
 use kourier_viewmodel::person::{self, CopyPart, CopyTarget};
 use kourier_viewmodel::roaming::{
@@ -43,9 +44,9 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::bridge::qobject::{
     self, AccountListModel, AttachmentListModel, ComposerController, ConversationListModel,
-    EmojiLists, FilterListModel, ForwardTargetListModel, LoginController, MediaListModel,
-    MemberListModel, QObject, SearchListModel, SettingsController, ShareTargetListModel,
-    TimelineModel,
+    EmojiLists, FilterListModel, ForwardTargetListModel, LayoutController, LoginController,
+    MediaListModel, MemberListModel, QObject, SearchListModel, SettingsController,
+    ShareTargetListModel, TimelineModel,
 };
 use crate::controllers::SettingsRust;
 use crate::models::{self, ListModel};
@@ -184,6 +185,44 @@ struct Owned {
     _side_composer: UniquePtr<ComposerController>,
     _login: UniquePtr<LoginController>,
     _settings: UniquePtr<SettingsController>,
+    _layout: UniquePtr<LayoutController>,
+    /// The pool slots 2..7, made when a group in that slot first shows a chat and kept (emptied)
+    /// when the slot is freed: the timeline, the composer and the composer's file list.
+    pool: Vec<PoolSlot>,
+}
+
+/// One made slot of the pane pool beyond the two of the start.
+struct PoolSlot {
+    _timeline: UniquePtr<TimelineModel>,
+    _composer: UniquePtr<ComposerController>,
+    _attachments: UniquePtr<AttachmentListModel>,
+}
+
+/// The `message` number of the Save as Markdown dialog that saves the SELECTION (a message's id is
+/// never negative).
+const SELECTION_MARKDOWN: i64 = -1;
+
+/// What Save as Markdown of the selection holds between the button and the end of its write. Never
+/// the file's text (M2): only what names the file; the text is read from the core again at accept,
+/// so a message deleted while the dialog stood is written as it is then. Log-safe by having no
+/// `Debug`.
+#[derive(Default)]
+enum SelectionFile {
+    #[default]
+    None,
+    /// The dialog stands: the chat, the messages and the suggested name.
+    Dialog {
+        conv: ConversationId,
+        ids: Vec<MessageId>,
+    },
+    /// The dialog was accepted: the core is asked again; the file `dir/name` is written from that
+    /// answer.
+    Writing {
+        conv: ConversationId,
+        ids: Vec<MessageId>,
+        dir: PathBuf,
+        name: String,
+    },
 }
 
 /// Rust side of `App`.
@@ -304,38 +343,38 @@ pub struct AppRust {
     pub(crate) media_grid: *mut MediaListModel,
     pub(crate) media_files: *mut MediaListModel,
     pub(crate) conversations: *mut ConversationListModel,
-    /// The ACTIVE pane's timeline and composer (every invokable acts on them); the QML
-    /// properties `timeline` / `composer` are pane 0's whatever is active ([`Self::panes`]).
+    /// The FOCUSED group's timeline and composer (every invokable acts on them, and the QML
+    /// properties `timeline` / `composer` read them; they change when the focused group's slot
+    /// does, see [`Self::sync_arrangement`]).
     pub(crate) timeline: *mut TimelineModel,
     pub(crate) composer: *mut ComposerController,
-    /// The pane that is not active (the same two models as `timeline` / `composer` when no split).
-    pub(crate) side_timeline: *mut TimelineModel,
-    pub(crate) side_composer: *mut ComposerController,
     /// The fixed table: pane 0's and pane 1's models.
-    pub(crate) pane_timelines: [*mut TimelineModel; 2],
-    pub(crate) pane_composers: [*mut ComposerController; 2],
-    /// Split view is on (mirrors the source's `side_open`).
-    pub(crate) split: bool,
-    /// The active pane (0 left, 1 right).
+    pub(crate) pane_timelines: [*mut TimelineModel; MAX_GROUPS],
+    pub(crate) pane_composers: [*mut ComposerController; MAX_GROUPS],
+    /// `App.layout`, owned in [`Owned`].
+    pub(crate) layout_ctl: *mut LayoutController,
+    /// Whether every group is on screen (`App.layout.setAllShown`).
+    pub(crate) shown_all_visible: bool,
+    /// The slot in hand: the focused group's while it shows a chat, else the last one.
     pub(crate) active_pane: i32,
-    /// The divider of the split: the first pane's share of the room the two chats have
-    /// (0.25 to 0.75; the `split-width` preference).
-    pub(crate) split_width: f64,
     /// This run restores the open chats and keeps them in the preferences: a real start (not
     /// `--fixture`, `--screenshot`, `--page` or `--dev-control`), or a test's seed.
     restore_allowed: bool,
-    /// The test's stored chats ([`crate::RestoreSeed`]), taken by the restore.
-    restore_seed: Option<crate::RestoreSeed>,
-    /// The chats last written to the preferences (`open-chat`, `split-chat`); `None` until the
-    /// restore has run (or was skipped), so the empty start never overwrites what it restores.
-    chats_saved: Option<(i64, i64)>,
+    /// The test's saved layout text ([`crate::UiOptions::restore_seed`]), taken by the restore.
+    restore_seed: Option<String>,
+    /// The layout of the chat groups, owned here on the Qt thread (pure data, no DB). Every
+    /// arrangement change is one of its operations whose effects the source carries out.
+    pub(crate) layout: Layout,
+    /// The layout text last written to the preference `layout`; `None` until the restore has
+    /// run (or was skipped), so the empty start never overwrites what it restores.
+    layout_saved: Option<String>,
     /// A visit of the pane that is not active is under way ([`Self::in_pane`]): nothing
     /// applies pending changes, the pointers above are swapped.
-    visiting: bool,
+    pub(crate) visiting: bool,
     pub(crate) login: *mut LoginController,
     pub(crate) settings: *mut SettingsController,
     owned: Option<Owned>,
-    shared: Option<Shared>,
+    pub(crate) shared: Option<Shared>,
     /// The search and the view of the list. The hidden accounts are NOT kept here: every
     /// filter is built from `shown` (`App::filter`), so no path can read a stale copy of the
     /// choice (one copy of the set).
@@ -360,12 +399,20 @@ pub struct AppRust {
     /// The link of the person's page on screen (P5b "Copy Link"), set with `person` and never
     /// put into it: the URL holds a third party's number and stays in Rust.
     person_link: Option<kourier_model::Redacted<String>>,
+    /// Save as Markdown of the selection between its button and the end of its write: what names the
+    /// file, never its text ([`SelectionFile`]). Cleared on every end: the dialog closed, a refusal,
+    /// a URL that is not local, another dialog or ask.
+    selection_markdown: SelectionFile,
     /// Whose card "Share Contact…" sends (P5c): the account and the person of the page on screen
     /// when it offers a card (`ShareState::Ready`), set with `person`. Only the who: the card is
     /// built by the core.
     person_share: Option<(AccountId, UserId)>,
+    /// What the tab of a person's page shows (the name and the picture of the pages put on screen,
+    /// keyed by account and user): the layout's rows ask for it. A handful at most: a layout holds
+    /// one details tab, and the map is emptied of what the layout no longer holds.
+    pub(crate) person_facts: std::collections::BTreeMap<(i64, String), layout::TabFacts>,
     generation: u64,
-    app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle>,
     pump: Option<Arc<PumpQueue>>,
     ready_sent: bool,
     auto_submit_login: bool,
@@ -726,16 +773,15 @@ impl Default for AppRust {
             conversations: std::ptr::null_mut(),
             timeline: std::ptr::null_mut(),
             composer: std::ptr::null_mut(),
-            side_timeline: std::ptr::null_mut(),
-            side_composer: std::ptr::null_mut(),
-            pane_timelines: [std::ptr::null_mut(); 2],
-            pane_composers: [std::ptr::null_mut(); 2],
-            split: false,
+            pane_timelines: [std::ptr::null_mut(); MAX_GROUPS],
+            pane_composers: [std::ptr::null_mut(); MAX_GROUPS],
+            layout_ctl: std::ptr::null_mut(),
+            shown_all_visible: true,
             active_pane: 0,
-            split_width: kourier_app::prefs::SPLIT_WIDTH_DEFAULT,
             restore_allowed: false,
             restore_seed: None,
-            chats_saved: None,
+            layout: Layout::default(),
+            layout_saved: None,
             visiting: false,
             login: std::ptr::null_mut(),
             settings: std::ptr::null_mut(),
@@ -748,7 +794,9 @@ impl Default for AppRust {
             group_shown: None,
             safety_level: models::timeline::SafetyLevel::default(),
             person_link: None,
+            selection_markdown: SelectionFile::None,
             person_share: None,
+            person_facts: std::collections::BTreeMap::new(),
             generation: 0,
             app: None,
             pump: None,
@@ -1328,6 +1376,7 @@ impl cxx_qt::Initialize for qobject::App {
         let mut composer = qobject::new_composer_controller();
         let mut side_composer = qobject::new_composer_controller();
         let mut login = qobject::new_login_controller();
+        let layout_ctl = qobject::new_layout_controller();
         let mut settings = qobject::new_settings_controller();
         // The saved choice of shown accounts, put to work BEFORE the first list is built (the
         // source lists nothing hidden-dependent until the accounts answered; the choice is
@@ -1415,10 +1464,18 @@ impl cxx_qt::Initialize for qobject::App {
             rust.conversations = conversations.as_mut_ptr();
             rust.timeline = timeline.as_mut_ptr();
             rust.composer = composer.as_mut_ptr();
-            rust.side_timeline = side_timeline.as_mut_ptr();
-            rust.side_composer = side_composer.as_mut_ptr();
-            rust.pane_timelines = [timeline.as_mut_ptr(), side_timeline.as_mut_ptr()];
-            rust.pane_composers = [composer.as_mut_ptr(), side_composer.as_mut_ptr()];
+            rust.pane_timelines[0] = timeline.as_mut_ptr();
+            rust.pane_timelines[1] = side_timeline.as_mut_ptr();
+            rust.pane_composers[0] = composer.as_mut_ptr();
+            rust.pane_composers[1] = side_composer.as_mut_ptr();
+            rust.layout_ctl = layout_ctl.as_mut_ptr();
+            for t in rust.pane_timelines.into_iter().take(2) {
+                crate::layout_api::keep_ownership(t);
+            }
+            for c in rust.pane_composers.into_iter().take(2) {
+                crate::layout_api::keep_ownership(c);
+            }
+            crate::layout_api::keep_ownership(rust.layout_ctl);
             rust.login = login.as_mut_ptr();
             rust.settings = settings.as_mut_ptr();
             rust.owned = Some(Owned {
@@ -1441,6 +1498,8 @@ impl cxx_qt::Initialize for qobject::App {
                 _side_composer: side_composer,
                 _login: login,
                 _settings: settings,
+                _layout: layout_ctl,
+                pool: Vec::new(),
             });
             rust.shared = Some(shared.clone());
             if let Some(choice) = saved_choice {
@@ -1458,6 +1517,15 @@ impl cxx_qt::Initialize for qobject::App {
                 opts.page.as_deref(),
                 Some("qr" | "transferwait" | "transferdownload" | "transferread")
             );
+        }
+        // `App.layout` reaches this App for every operation (one Qt thread, so the pointer is
+        // only followed from a call QML makes).
+        {
+            // SAFETY: the App is a pinned QObject that never moves; the pointer is only read.
+            let app_ptr: *mut qobject::App = unsafe { self.as_mut().get_unchecked_mut() };
+            if let Some(l) = pinned(self.layout_ctl) {
+                l.rust_mut().setup(app_ptr);
+            }
         }
         // Every `Qt.openUrlExternally` of the process (Kirigami's About page and link delegates
         // included) ends in `open_external_url`, not in Qt's own services.
@@ -1495,14 +1563,13 @@ impl cxx_qt::Initialize for qobject::App {
             let scripted = opts.dev_control;
             #[cfg(not(debug_assertions))]
             let scripted = false;
-            rust.restore_seed = opts.restore_seed;
             rust.restore_allowed = opts.restore_seed.is_some()
                 || (!ctx.app.is_fixture()
                     && !opts.fixture
                     && opts.screenshot.is_none()
                     && opts.page.is_none()
                     && !scripted);
-            rust.split_width = desktop.prefs().split_width;
+            rust.restore_seed = opts.restore_seed.clone();
             rust.pending_link = QString::from(ctx.app.pending_link().map_or("", |k| k.as_str()));
             rust.pump = Some(queue);
             rust.app = Some(ctx.app);
@@ -1527,12 +1594,48 @@ impl cxx_qt::Initialize for qobject::App {
             }
             // Two ordinary chats side by side: the `chat` page's on the left, the plain quotes chat on
             // the right, which is the active one (the page stack builds the second column).
-            Some("split" | "splitnarrow") => {
+            Some("split" | "splitnarrow" | "viewerfull" | "searchtab") => {
                 if let Some(id) = demo {
                     self.as_mut().open_conversation(id.0);
                 }
                 if let Some(id) = fixture.and_then(|f| f.quotes_conversation) {
-                    self.as_mut().open_in_split(id.0);
+                    self.as_mut().open_chat_at(id.0, false, At::Beside);
+                }
+            }
+            // ONE group with three tabs (L4a2): the `chat` page's chat and the quotes chat pinned, the quotes chat
+            // shown, and a chat with unread messages as the group's preview tab.
+            Some("tabs") => {
+                if let Some(id) = demo {
+                    self.as_mut().open_conversation(id.0);
+                    self.as_mut().open_chat_at(id.0, false, At::Focused);
+                }
+                if let Some(id) = fixture.and_then(|f| f.unread_conversation) {
+                    self.as_mut().open_chat_at(id.0, true, At::Focused);
+                }
+                if let Some(id) = fixture.and_then(|f| f.quotes_conversation) {
+                    self.as_mut().open_chat_at(id.0, false, At::Focused);
+                }
+            }
+            // Three groups (L4a2): the `chat` page's chat, the quotes chat beside it and the timer chat under
+            // the quotes chat (a horizontal divider in the right half); the focused group is the last one.
+            Some("grid" | "sideright" | "settingstab" | "persontab" | "viewertab") => {
+                if let Some(id) = demo {
+                    self.as_mut().open_conversation(id.0);
+                    self.as_mut().open_chat_at(id.0, false, At::Focused);
+                }
+                if let Some(id) = fixture.and_then(|f| f.quotes_conversation) {
+                    self.as_mut().open_chat_at(id.0, false, At::Beside);
+                }
+                if let Some(id) = fixture.and_then(|f| f.timer_conversation) {
+                    let right = self.layout.focused_group().id;
+                    self.as_mut()
+                        .open_chat_at(id.0, false, At::Edge(right, layout::Edge4::Bottom));
+                    if opts.page.as_deref() == Some("settingstab") {
+                        // Settings as one tab among chats: in the TOP-RIGHT group (the quotes chat's), focused.
+                        self.as_mut().layout_run(move |l| {
+                            l.open(TabKind::Settings, How::Pinned, At::Group(right))
+                        });
+                    }
                 }
             }
             // An own message refused as a first contact, or one that waits for the lock to end,
@@ -2236,7 +2339,7 @@ impl qobject::App {
         }
     }
 
-    fn refresh_timeline(mut self: Pin<&mut Self>, switched: bool) {
+    pub(crate) fn refresh_timeline(mut self: Pin<&mut Self>, switched: bool) {
         let Some(shared) = self.shared.clone() else {
             return;
         };
@@ -2355,60 +2458,116 @@ impl qobject::App {
         }
     }
 
-    // ---- Split view: the App mirrors the viewmodel's two panes ----
+    // ---- the groups: the App mirrors the layout's panes ----
 
-    fn swap_pointers(mut self: Pin<&mut Self>) {
-        let mut rust = self.as_mut().rust_mut();
-        let r = &mut *rust;
-        std::mem::swap(&mut r.timeline, &mut r.side_timeline);
-        std::mem::swap(&mut r.composer, &mut r.side_composer);
-    }
-
-    /// Puts the active/other pointer arrangement and the `split` / `activePane` properties
-    /// in line with the source (idempotent). A split that ended moves the surviving chat
-    /// into pane 0's models ([`Self::collapse_panes`]).
-    fn sync_arrangement(mut self: Pin<&mut Self>) {
+    /// The layout follows the source's own settling of the panes (a chat that was deleted,
+    /// removed with its account or merged away closes its tab). Their effects are NOT carried
+    /// out: the source did it. A debug assertion holds that the chats the layout shows are the
+    /// chats the source shows.
+    pub(crate) fn follow_layout(mut self: Pin<&mut Self>) {
         if self.visiting {
             return;
         }
         let Some(shared) = self.shared.clone() else {
             return;
         };
-        let (split, active) = {
-            let st = shared.borrow();
-            let split = st.source.side_open();
-            (
-                split,
-                if split {
-                    i32::from(st.source.active_pane().min(1))
-                } else {
-                    0
-                },
-            )
+        let st = shared.borrow();
+        let mut rust = self.as_mut().rust_mut();
+        layout::follow_source(&mut rust.layout, &*st.source);
+    }
+
+    /// Debug builds: the chats the layout shows are the chats the source shows.
+    fn assert_layout_follows(&self) {
+        #[cfg(debug_assertions)]
+        if !self.visiting
+            && let Some(shared) = &self.shared
+            && let Ok(st) = shared.try_borrow()
+        {
+            let drift = layout::drift(&self.layout, &*st.source);
+            debug_assert!(
+                drift.is_none(),
+                "the layout and the source show other chats: {drift:?}"
+            );
+        }
+    }
+
+    /// Puts the in-hand pointers (`App.timeline` / `App.composer`) on the focused group's slot
+    /// (idempotent) and tells QML when they moved. The slot is the focused group's while its
+    /// active tab is a chat, else the last one stays.
+    pub(crate) fn sync_arrangement(mut self: Pin<&mut Self>) {
+        if self.visiting {
+            return;
+        }
+        // The layout follows what the source settled by itself (a chat deleted or merged).
+        self.as_mut().follow_layout();
+        let active = match self.layout.focus_slot() {
+            Some(slot) => i32::from(slot),
+            None => self.active_pane,
         };
-        let was_split = self.split;
+        let (mut timeline_moved, mut composer_moved) = (false, false);
         {
             let mut rust = self.as_mut().rust_mut();
             let r = &mut *rust;
-            let a = usize::from(active == 1);
-            r.timeline = r.pane_timelines[a];
-            r.side_timeline = r.pane_timelines[a ^ 1];
-            r.composer = r.pane_composers[a];
-            r.side_composer = r.pane_composers[a ^ 1];
+            r.active_pane = active;
+            let a = usize::try_from(active).unwrap_or(0).min(MAX_GROUPS - 1);
+            if !r.pane_timelines[a].is_null() {
+                timeline_moved = r.timeline != r.pane_timelines[a];
+                composer_moved = r.composer != r.pane_composers[a];
+                r.timeline = r.pane_timelines[a];
+                r.composer = r.pane_composers[a];
+            }
         }
-        if self.split != split {
-            self.as_mut().set_split(split);
+        if timeline_moved {
+            self.as_mut().timeline_changed();
         }
-        if self.active_pane != active {
-            self.as_mut().set_active_pane(active);
+        if composer_moved {
+            self.as_mut().composer_changed();
         }
-        if was_split && !split {
-            self.collapse_panes();
+    }
+
+    /// Makes pool slot `slot` (2..7) when a group in that slot first shows a chat: a timeline, a
+    /// composer with its own file list and strip numbering. Kept for the whole run.
+    pub(crate) fn ensure_pool_slot(mut self: Pin<&mut Self>, slot: u8) {
+        let s = usize::from(slot);
+        if !(2..MAX_GROUPS).contains(&s) || !self.pane_timelines[s].is_null() {
+            return;
+        }
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let mut timeline = qobject::new_timeline_model();
+        if let Some(mut t) = timeline.as_mut() {
+            t.as_mut().set_header(0, None);
+            let mut rust = t.rust_mut();
+            rust.shared = Some(shared.clone());
+            rust.app = Some(Box::new(self.qt_thread()));
+        }
+        let attachments = qobject::new_attachment_list_model();
+        let mut composer = qobject::new_composer_controller();
+        if let Some(c) = composer.as_mut() {
+            let mut rust = c.rust_mut();
+            rust.shared = Some(shared);
+            rust.app = Some(Box::new(self.qt_thread()));
+            rust.handle = self.app.clone();
+            rust.files = attachments.as_mut_ptr();
+            rust.set_strip_origin(u64::from(slot) << 24);
+        }
+        crate::layout_api::keep_ownership(timeline.as_mut_ptr());
+        crate::layout_api::keep_ownership(composer.as_mut_ptr());
+        let mut rust = self.as_mut().rust_mut();
+        rust.pane_timelines[s] = timeline.as_mut_ptr();
+        rust.pane_composers[s] = composer.as_mut_ptr();
+        if let Some(owned) = rust.owned.as_mut() {
+            owned.pool.push(PoolSlot {
+                _timeline: timeline,
+                _composer: composer,
+                _attachments: attachments,
+            });
         }
     }
 
     /// Empties a pane's models (no chat).
-    fn blank_pane(t: *mut TimelineModel, c: *mut ComposerController) {
+    pub(crate) fn blank_pane(t: *mut TimelineModel, c: *mut ComposerController) {
         if let Some(mut t) = pinned(t) {
             t.as_mut().set_header(0, None);
             t.as_mut().set_paging(Default::default());
@@ -2426,73 +2585,34 @@ impl qobject::App {
         }
     }
 
-    /// The files parked for `conversation` in composer `from` follow the chat to `to`.
-    fn hand_parked(from: *mut ComposerController, to: *mut ComposerController, conversation: i64) {
-        if from == to || conversation == 0 {
+    /// The files parked for `conversation` in ANY other composer of the pool follow the chat
+    /// to `to` (a chat's files can wait in whichever pane it was last shown in).
+    pub(crate) fn gather_parked(
+        pool: [*mut ComposerController; MAX_GROUPS],
+        to: *mut ComposerController,
+        conversation: i64,
+    ) {
+        if conversation == 0 {
             return;
         }
-        let strip = pinned(from).and_then(|c| c.rust_mut().take_parked(conversation));
-        if let (Some(strip), Some(c)) = (strip, pinned(to)) {
-            c.rust_mut().give_parked(conversation, strip);
-        }
-    }
-
-    /// The split ended: the one chat still open is in pane 0's models, pane 1's are empty.
-    fn collapse_panes(self: Pin<&mut Self>) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        let [t0, t1] = self.pane_timelines;
-        let [c0, c1] = self.pane_composers;
-        let id_of = |t: *mut TimelineModel| pinned(t).map_or(0, |t| *t.conversation_id());
-        let (id0, id1) = (id_of(t0), id_of(t1));
-        let open = |id: i64| id != 0 && shared.borrow().source.is_open(ConversationId(id));
-        let (open0, open1) = (open(id0), open(id1));
-        if open1 && !open0 {
-            // Pane 1's chat becomes the single pane's: its files go with it.
-            if let Some(c) = pinned(c1) {
-                c.cancel_edit();
+        for from in pool {
+            if from == to {
+                continue;
             }
-            if let Some(c) = pinned(c1) {
-                c.cancel_reply();
-            }
-            if let Some(c) = pinned(c1) {
-                c.set_conversation(0);
-            }
-            Self::blank_pane(t0, c0);
-            Self::hand_parked(c1, c0, id1);
-            if let Some(t) = pinned(t0) {
-                t.set_conversation_id(id1);
-            }
-            if let Some(c) = pinned(c0) {
-                c.set_conversation(id1);
-            }
-            Self::blank_pane(t1, c1);
-            if let Some(t) = pinned(t1) {
-                t.set_conversation_id(0);
-            }
-        } else {
-            if !open0 && id0 != 0 {
-                Self::blank_pane(t0, c0);
-                if let Some(t) = pinned(t0) {
-                    t.set_conversation_id(0);
-                }
-            }
-            if id1 != 0 || pinned(c1).is_some_and(|c| c.conversation != 0) {
-                Self::blank_pane(t1, c1);
-                if let Some(t) = pinned(t1) {
-                    t.set_conversation_id(0);
-                }
+            let strip = pinned(from).and_then(|c| c.rust_mut().take_parked(conversation));
+            if let (Some(strip), Some(c)) = (strip, pinned(to)) {
+                c.rust_mut().give_parked(conversation, strip);
             }
         }
     }
 
-    /// Runs `f` on pane `pane`'s models and source state. With no split, or when `pane` is the
-    /// active one, that is a plain call. Otherwise the App's pointers and the source's pane are
-    /// swapped for the duration (`visit_pane` .. `end_visit`), and nothing inside may run
-    /// `apply_pending`: the changes a source call returns there are
-    /// [`Changes::moved_to_side`]'d (`f` gets `true` for "this is a visit") and merged after.
-    fn in_pane<R>(
+    /// Runs `f` on pane `pane`'s models and source state. When `pane` is the one in hand (the
+    /// focused group's), or no group shows a chat in it, that is a plain call. Otherwise the
+    /// App's pointers and the source's pane are swapped for the duration (`visit_pane` ..
+    /// `end_visit`), and nothing inside may run `apply_pending`: the changes a source call
+    /// returns there are [`Changes::moved_to`]'d (`f` gets `true` for "this is a visit") and
+    /// merged after.
+    pub(crate) fn in_pane<R>(
         mut self: Pin<&mut Self>,
         pane: i32,
         f: impl FnOnce(Pin<&mut Self>, bool) -> R,
@@ -2509,24 +2629,42 @@ impl qobject::App {
         let Ok(p) = u8::try_from(pane) else {
             return f(self, false);
         };
-        if !self.split || pane == self.active_pane || p > 1 {
+        let slot = usize::from(p);
+        if pane == self.active_pane
+            || slot >= MAX_GROUPS
+            || self.pane_timelines[slot].is_null()
+            || self
+                .layout
+                .group_in_slot(p)
+                .and_then(|g| g.pane_chat())
+                .is_none()
+        {
             return f(self, false);
         }
-        self.as_mut().swap_pointers();
+        // The pointers point at the visited slot's models for the call.
+        let saved = {
+            let mut rust = self.as_mut().rust_mut();
+            let r = &mut *rust;
+            let saved = (r.timeline, r.composer);
+            r.timeline = r.pane_timelines[slot];
+            r.composer = r.pane_composers[slot];
+            saved
+        };
         self.as_mut().rust_mut().visiting = true;
         shared.borrow_mut().source.visit_pane(p);
         let r = f(self.as_mut(), true);
         shared.borrow_mut().source.end_visit();
-        self.as_mut().rust_mut().visiting = false;
-        self.swap_pointers();
+        let mut rust = self.as_mut().rust_mut();
+        rust.visiting = false;
+        (rust.timeline, rust.composer) = saved;
         r
     }
 
     /// The model side of opening `conversation` in the active pane (`open_conversation_at`
-    /// and `open_in_split` share it): the timeline's id, the list's current row, what the
+    /// and the layout's `Show` share it): the timeline's id, the list's current row, what the
     /// leaving chat kept, the composer's chat with its parked files. Returns whether the pane
     /// switched chats.
-    fn prepare_open(mut self: Pin<&mut Self>, conversation: i64) -> bool {
+    pub(crate) fn prepare_open(mut self: Pin<&mut Self>, conversation: i64) -> bool {
         let switched = pinned(self.timeline).is_some_and(|t| *t.conversation_id() != conversation);
         if let Some(t) = pinned(self.timeline) {
             t.set_conversation_id(conversation);
@@ -2546,7 +2684,7 @@ impl qobject::App {
             }
             // (The files waiting in the composer stay with their chat: `set_conversation`;
             // those parked in the other pane's composer for this chat come over first.)
-            Self::hand_parked(self.side_composer, self.composer, conversation);
+            Self::gather_parked(self.pane_composers, self.composer, conversation);
         }
         if let Some(c) = pinned(self.composer) {
             c.set_conversation(conversation);
@@ -2555,26 +2693,30 @@ impl qobject::App {
     }
 
     /// The pane that is visited merged into `into`: it shows that chat now.
-    fn switch_visited(mut self: Pin<&mut Self>, into: ConversationId, visited: bool) -> Changes {
+    fn switch_visited(
+        mut self: Pin<&mut Self>,
+        slot: u8,
+        into: ConversationId,
+        visited: bool,
+    ) -> Changes {
         let Some(shared) = self.shared.clone() else {
             return Changes::default();
         };
         let ch = shared.borrow_mut().source.open_conversation(Some(into));
         self.as_mut().prepare_open(into.0);
         self.as_mut().refresh_timeline(true);
-        if visited { ch.moved_to_side() } else { ch }
+        if visited { ch.moved_to(slot) } else { ch }
     }
 
-    /// `ch.side`: the pane that is not active changed.
-    fn apply_side(mut self: Pin<&mut Self>, side: PaneChanges) -> Changes {
+    /// `ch.panes[slot]`: a pane that is not active changed.
+    fn apply_side(mut self: Pin<&mut Self>, slot: u8, side: PaneChanges) -> Changes {
         let Some(shared) = self.shared.clone() else {
             return Changes::default();
         };
-        let other = 1 - self.active_pane;
         let mut more = Changes::default();
-        self.as_mut().in_pane(other, |mut app, visited| {
+        self.as_mut().in_pane(i32::from(slot), |mut app, visited| {
             if let Some(into) = side.switch_to {
-                more = app.as_mut().switch_visited(into, visited);
+                more = app.as_mut().switch_visited(slot, into, visited);
                 more.conversations = true;
             } else if side.timeline || side.header {
                 app.as_mut().refresh_timeline(false);
@@ -2612,11 +2754,19 @@ impl qobject::App {
         if !active_done {
             self.as_mut().refresh_timeline(false);
         }
-        if self.split {
-            let other = 1 - self.active_pane;
-            self.as_mut().in_pane(other, |mut app, _| {
-                app.as_mut().refresh_timeline(false);
-            });
+        // Every other pane of the pool that shows a chat.
+        for slot in 0..MAX_GROUPS {
+            let slot_i = i32::try_from(slot).unwrap_or(0);
+            if slot_i == self.active_pane {
+                continue;
+            }
+            let shows =
+                pinned(self.pane_timelines[slot]).is_some_and(|t| *t.conversation_id() != 0);
+            if shows {
+                self.as_mut().in_pane(slot_i, |mut app, _| {
+                    app.as_mut().refresh_timeline(false);
+                });
+            }
         }
         let id = pinned(self.timeline).map_or(0, |t| *t.conversation_id());
         if let Some(c) = pinned(self.conversations) {
@@ -2635,207 +2785,87 @@ impl qobject::App {
         };
         let ch = self.as_mut().in_pane(pane, |_, visited| {
             let ch = f(shared.borrow_mut().source.as_mut());
-            if visited { ch.moved_to_side() } else { ch }
+            if visited {
+                ch.moved_to(u8::try_from(pane).unwrap_or(1))
+            } else {
+                ch
+            }
         });
         shared.borrow_mut().pending.merge(ch);
         self.apply_pending();
     }
 
-    pub fn pane0_timeline(&self) -> *mut TimelineModel {
-        self.pane_timelines[0]
+    /// `App.timeline`: the focused group's.
+    pub fn focused_timeline(&self) -> *mut TimelineModel {
+        self.timeline
     }
 
-    pub fn pane0_composer(&self) -> *mut ComposerController {
-        self.pane_composers[0]
+    /// `App.composer`: the focused group's.
+    pub fn focused_composer(&self) -> *mut ComposerController {
+        self.composer
     }
 
-    pub fn pane1_timeline(&self) -> *mut TimelineModel {
-        self.pane_timelines[1]
+    /// `App.layout`.
+    pub fn layout_controller(&self) -> *mut LayoutController {
+        self.layout_ctl
     }
 
-    pub fn pane1_composer(&self) -> *mut ComposerController {
-        self.pane_composers[1]
+    /// The timeline model of pool slot `slot` (null out of range or not made yet).
+    pub fn pane_timeline(&self, slot: i32) -> *mut TimelineModel {
+        usize::try_from(slot)
+            .ok()
+            .and_then(|s| self.pane_timelines.get(s).copied())
+            .unwrap_or(std::ptr::null_mut())
     }
 
-    /// Opens `conversation` in the second pane and makes it active.
-    pub fn open_in_split(mut self: Pin<&mut Self>, conversation: i64) {
+    /// The composer of pool slot `slot` (null as above).
+    pub fn pane_composer(&self, slot: i32) -> *mut ComposerController {
+        usize::try_from(slot)
+            .ok()
+            .and_then(|s| self.pane_composers.get(s).copied())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Applies the effects of a layout operation to the source (the slot API) and merges the
+    /// source's changes into the pending ones.
+    pub(crate) fn carry_out(self: Pin<&mut Self>, fx: &[PaneOp], at: Option<MessageId>) -> Changes {
+        let Some(shared) = self.shared.clone() else {
+            return Changes::default();
+        };
+        layout::carry_out(shared.borrow_mut().source.as_mut(), fx, at)
+    }
+
+    /// Opens chat `conversation` as a tab where `at` says (an open the layout decides: a chat
+    /// that has a tab is revealed, never a second tab). `Show` effects make the pane.
+    pub(crate) fn open_chat_at(self: Pin<&mut Self>, conversation: i64, preview: bool, at: At) {
+        if conversation <= 0 {
+            return;
+        }
+        let how = if preview { How::Preview } else { How::Pinned };
+        self.layout_run(move |l| l.open(TabKind::Chat(ConversationId(conversation)), how, at));
+    }
+
+    /// Whether every group is on screen, or only the focused one (a window too narrow for the
+    /// grid): the notification rule counts the shown chats.
+    pub(crate) fn apply_all_shown(mut self: Pin<&mut Self>, shown: bool) {
         let Some(shared) = self.shared.clone() else {
             return;
         };
-        if conversation <= 0 || self.visiting {
-            return;
-        }
-        let ch = shared
-            .borrow_mut()
-            .source
-            .open_side(ConversationId(conversation));
-        self.as_mut().sync_arrangement();
-        let switched = pinned(self.timeline).is_some_and(|t| *t.conversation_id() != conversation)
-            && shared
-                .borrow()
-                .source
-                .pane_of(ConversationId(conversation))
-                .is_some();
-        if switched {
-            self.as_mut().prepare_open(conversation);
-            self.as_mut().refresh_timeline(true);
-        }
-        let mut st = shared.borrow_mut();
-        st.pending.merge(ch);
-        st.pending.conversations = true;
-        drop(st);
-        self.apply_pending();
-    }
-
-    /// Closes pane `pane`; the other chat stays as the single pane.
-    pub fn close_pane(mut self: Pin<&mut Self>, pane: i32) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        if !self.split {
-            self.close_conversation();
-            return;
-        }
-        let Ok(p) = u8::try_from(pane) else { return };
-        if p > 1 || self.visiting {
-            return;
-        }
-        self.as_mut().close_kept();
-        let ch = shared.borrow_mut().source.close_pane(p);
-        let mut st = shared.borrow_mut();
-        st.pending.merge(ch);
-        st.pending.conversations = true;
-        drop(st);
-        self.apply_pending();
-    }
-
-    /// The two chats exchange places. The viewmodel flips the pane index of each chat (the chat
-    /// in hand stays in hand); the models of the two panes are fixed objects, so their CONTENTS
-    /// move: each composer gives its chat's files over to the other and takes the other's, both
-    /// timelines show the other chat (read again from the top: the scroll place resets), and
-    /// the drafts follow because the page saves its text before this call and loads the new
-    /// chat's draft when its timeline changes chat (`Composer.switchTo`). A reply or an edit
-    /// in progress is cancelled (its state lives in `controllers.rs`, per composer, and is
-    /// not exchangeable from here), as with any chat switch.
-    pub fn swap_panes(mut self: Pin<&mut Self>) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        if !self.split || self.visiting {
-            return;
-        }
-        let [t0, t1] = self.pane_timelines;
-        let [c0, c1] = self.pane_composers;
-        let id_of = |t: *mut TimelineModel| pinned(t).map_or(0, |t| *t.conversation_id());
-        let (id0, id1) = (id_of(t0), id_of(t1));
-        if id0 == 0 || id1 == 0 || id0 == id1 {
-            return;
-        }
-        let ch = shared.borrow_mut().source.swap_sides();
-        if !ch.pane {
-            return;
-        }
-        // The composers: reply and edit end, the files go with their chats.
-        for c in [c0, c1] {
-            if let Some(c) = pinned(c) {
-                c.cancel_edit();
-            }
-            if let Some(c) = pinned(c) {
-                c.cancel_reply();
-            }
-            if let Some(c) = pinned(c) {
-                c.set_conversation(0);
-            }
-        }
-        Self::hand_parked(c0, c1, id0);
-        Self::hand_parked(c1, c0, id1);
-        if let Some(c) = pinned(c0) {
-            c.set_conversation(id1);
-        }
-        if let Some(c) = pinned(c1) {
-            c.set_conversation(id0);
-        }
-        // The timelines: each takes the other chat (the QML composers swap their drafts on it).
-        if let Some(t) = pinned(t0) {
-            t.set_conversation_id(id1);
-        }
-        if let Some(t) = pinned(t1) {
-            t.set_conversation_id(id0);
-        }
-        // Pointers to the new arrangement, then both panes read again from the top.
-        self.as_mut().sync_arrangement();
-        self.as_mut().refresh_timeline(true);
-        let other = 1 - self.active_pane;
-        self.as_mut().in_pane(other, |mut app, _| {
-            app.as_mut().refresh_timeline(true);
-        });
-        let id = pinned(self.timeline).map_or(0, |t| *t.conversation_id());
-        if let Some(c) = pinned(self.conversations) {
-            c.set_current_id(id);
-        }
-        let mut st = shared.borrow_mut();
-        st.pending.conversations = true;
-        drop(st);
-        self.apply_pending();
-    }
-
-    /// Makes pane `pane` the active one.
-    pub fn activate_pane(self: Pin<&mut Self>, pane: i32) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        let Ok(p) = u8::try_from(pane) else { return };
-        if p > 1 || self.visiting {
-            return;
-        }
-        let ch = shared.borrow_mut().source.activate_pane(p);
-        shared.borrow_mut().pending.merge(ch);
-        self.apply_pending();
-    }
-
-    /// Whether the pane that is not active is on screen.
-    pub fn set_side_shown(self: Pin<&mut Self>, shown: bool) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        let ch = shared.borrow_mut().source.set_side_shown(shown);
+        self.as_mut().rust_mut().shown_all_visible = shown;
+        let slots = layout::shown_slots(&self.layout, shown);
+        let ch = shared.borrow_mut().source.set_shown_slots(&slots);
         shared.borrow_mut().pending.merge(ch);
     }
 
-    /// The divider ended a drag (or the window sets it): pane 0's share of the room of the two
-    /// chats. Clamped to the range the preference keeps; written only when it differs from what
-    /// is stored and only in a run that keeps its chats.
-    pub fn store_split_width(mut self: Pin<&mut Self>, share: f64) {
-        let share = kourier_app::prefs::clamp_split_width(share);
-        if (self.split_width - share).abs() > f64::EPSILON {
-            self.as_mut().set_split_width(share);
-        }
-        if !self.restore_allowed {
-            return;
-        }
-        if let Some(desktop) = self.app.as_ref().map(|a| a.desktop()) {
-            let stored = desktop.prefs().split_width;
-            if (stored - share).abs() > 1e-6 {
-                desktop.update_prefs(|p| p.split_width = share);
-            }
-        }
-    }
-
-    /// What the preferences hold of the open chats, as `open;split;width` (tests read it back).
-    pub fn stored_chats(&self) -> QString {
-        let Some(desktop) = self.app.as_ref().map(|a| a.desktop()) else {
-            return QString::default();
-        };
-        let p = desktop.prefs();
-        QString::from(format!("{};{};{:.4}", p.open_chat, p.split_chat, p.split_width).as_str())
-    }
-
-    /// The window's first frame of the list is up: reopens the chats of the last run
-    /// (`open-chat`, `split-chat`; [`kourier_app::restore::plan`]) and from here on keeps them in the
-    /// preferences. Returns false while the list is not known yet and `give_up` is not set (the
-    /// window asks again); never opens anything in a run that does not restore.
+    /// The window's first frame of the list is up: reopens the WHOLE saved layout (the
+    /// preference `layout`, else the old `open-chat`, `split-chat`, `split-width` once): its
+    /// groups, tabs, the active tab and pin state of each, the focused group and the dividers;
+    /// a chat the source does not know closes its tab and a group left empty goes. From here on
+    /// the layout is kept in the preferences. Returns false while the list is not known yet
+    /// and `give_up` is not set (the window asks again); never opens anything in a run that
+    /// does not restore.
     pub fn restore_chats(mut self: Pin<&mut Self>, give_up: bool) -> bool {
-        if self.chats_saved.is_some() || !self.restore_allowed {
+        if self.layout_saved.is_some() || !self.restore_allowed {
             return true;
         }
         let (Some(shared), Some(desktop)) = (
@@ -2857,91 +2887,86 @@ impl qobject::App {
         let mut known: Vec<i64> = rows_of(&self, false).iter().map(|r| r.id.0).collect();
         known.extend(rows_of(&self, true).iter().map(|r| r.id.0));
         if let Some(seed) = self.as_mut().rust_mut().restore_seed.take() {
-            let id_of = |c: crate::SeedChat| match c {
-                crate::SeedChat::None => 0,
-                crate::SeedChat::Row(n) => rows_of(&self, false).get(n).map_or(0, |r| r.id.0),
-                crate::SeedChat::Id(id) => id,
-            };
-            let (open, split) = (id_of(seed.open), id_of(seed.split));
-            let width =
-                kourier_app::prefs::clamp_split_width(f64::from(seed.width_permille) / 1000.0);
+            // The seed is what an earlier run left: the saved layout's text, `ROW<n>` the id of
+            // the chat at row n of the list.
+            let rows = rows_of(&self, false);
+            let mut seed = seed;
+            for (n, row) in rows.iter().enumerate().rev() {
+                seed = seed.replace(&format!("ROW{n}"), &row.id.0.to_string());
+            }
             desktop.update_prefs(|p| {
-                p.open_chat = open;
-                p.split_chat = split;
-                p.split_width = width;
+                p.layout = seed;
+                p.open_chat = 0;
+                p.split_chat = 0;
             });
         }
         let stored = desktop.prefs();
-        if known.is_empty() && !give_up && (stored.open_chat > 0 || stored.split_chat > 0) {
+        let wanted = layout::restored(
+            &stored.layout,
+            stored.open_chat,
+            stored.split_chat,
+            stored.split_width,
+            |_| true,
+        );
+        if known.is_empty() && !give_up && !layout::shown_chats(&wanted).is_empty() {
             return false;
         }
-        self.as_mut().set_split_width(stored.split_width);
-        match kourier_app::restore::plan(stored.open_chat, stored.split_chat, |id| {
-            known.contains(&id)
-        }) {
-            kourier_app::restore::Restore::Nothing => {}
-            kourier_app::restore::Restore::One(id) => self.as_mut().open_conversation(id),
-            kourier_app::restore::Restore::Both(first, second) => {
-                self.as_mut().open_conversation(first);
-                self.as_mut().open_in_split(second);
-                // The left chat ends active (nothing stores which was).
-                self.as_mut().activate_pane(0);
-            }
-        }
-        self.as_mut().rust_mut().chats_saved = Some((stored.open_chat, stored.split_chat));
+        let restored = layout::restored(
+            &stored.layout,
+            stored.open_chat,
+            stored.split_chat,
+            stored.split_width,
+            |id| known.contains(&id.0),
+        );
+        // The restored layout IS the layout; the source follows through its effects (one
+        // `Show` per group with a chat, then the focus), as after any operation.
+        let side = restored.side;
+        self.as_mut().layout_install(restored);
+        self.as_mut().rust_mut().layout.side = side;
+        self.as_mut().rust_mut().layout_saved = Some(stored.layout.clone());
+        // (The first save writes `layout` and takes the three old keys out.)
+        self.as_mut().save_layout();
         true
     }
 
     /// The start already opened a chat of its own (a notification, a link): nothing is restored,
-    /// and the chats are kept from here on.
+    /// and the layout is kept from here on.
     pub fn restore_skipped(mut self: Pin<&mut Self>) {
-        if self.restore_allowed && self.chats_saved.is_none() {
-            self.as_mut().rust_mut().chats_saved = Some((-1, -1));
-            self.save_chats();
+        if self.restore_allowed && self.layout_saved.is_none() {
+            self.as_mut().rust_mut().layout_saved = Some(String::new());
+            self.save_layout();
         }
     }
 
-    /// Writes `open-chat` and `split-chat` when a pane's conversation differs from what was
-    /// last written (no write per event).
-    fn save_chats(mut self: Pin<&mut Self>) {
+    /// The preference `layout` as stored now (tests).
+    pub(crate) fn saved_layout_text(&self) -> String {
+        self.app
+            .as_ref()
+            .map(|a| a.desktop().prefs().layout.clone())
+            .unwrap_or_default()
+    }
+
+    /// Writes the preference `layout` when the layout's saved text differs from what was last
+    /// written (no write per event) and takes the three old keys out of the file.
+    pub(crate) fn save_layout(mut self: Pin<&mut Self>) {
         if self.visiting {
             return;
         }
-        let Some(saved) = self.chats_saved else {
+        let Some(saved) = self.layout_saved.clone() else {
             return;
         };
-        let first = pinned(self.pane_timelines[0]).map_or(0, |t| *t.conversation_id());
-        let second = if self.split {
-            pinned(self.pane_timelines[1]).map_or(0, |t| *t.conversation_id())
-        } else {
-            0
-        };
-        if (first, second) == saved {
+        let text = self.layout.to_saved();
+        if text == saved {
             return;
         }
-        self.as_mut().rust_mut().chats_saved = Some((first, second));
+        self.as_mut().rust_mut().layout_saved = Some(text.clone());
         if let Some(desktop) = self.app.as_ref().map(|a| a.desktop()) {
             desktop.update_prefs(|p| {
-                p.open_chat = first;
-                p.split_chat = second;
+                p.layout = text;
+                p.open_chat = 0;
+                p.split_chat = 0;
+                p.split_width = kourier_app::prefs::SPLIT_WIDTH_DEFAULT;
             });
-        }
-    }
-
-    /// The pane that shows `conversation`, -1 for none.
-    pub fn pane_of(&self, conversation: i64) -> i32 {
-        if self.split
-            && let Some(shared) = &self.shared
-        {
-            return shared
-                .borrow()
-                .source
-                .pane_of(ConversationId(conversation))
-                .map_or(-1, i32::from);
-        }
-        match pinned(self.pane_timelines[0]) {
-            Some(t) if conversation != 0 && *t.conversation_id() == conversation => 0,
-            _ => -1,
         }
     }
 
@@ -3028,6 +3053,9 @@ impl qobject::App {
             // become one. Both panes' composers.
             let merges = shared.borrow_mut().source.take_merges();
             for (from, into) in merges {
+                // The layout follows the merge (a tab renamed, or closed when the other chat
+                // has one); the panes were settled by the source.
+                layout::follow_merge(&mut self.as_mut().rust_mut().layout, from, into);
                 for c in self.pane_composers {
                     if let Some(c) = pinned(c) {
                         c.merge_conversations(from.0, into.0);
@@ -3101,8 +3129,12 @@ impl qobject::App {
             }
         }
         let mut side_more = Changes::default();
-        if ch.side.any() && self.split {
-            side_more = self.as_mut().apply_side(ch.side);
+        let active = usize::try_from(self.active_pane).unwrap_or(0);
+        for slot in 0..MAX_GROUPS {
+            if slot != active && ch.panes[slot].any() {
+                let more = self.as_mut().apply_side(slot as u8, ch.panes[slot]);
+                side_more.merge(more);
+            }
         }
         if ch.pane {
             self.as_mut().refresh_panes(active_done);
@@ -3156,13 +3188,13 @@ impl qobject::App {
             loop {
                 let refused = shared.borrow_mut().source.take_refused_files();
                 let Some(refused) = refused else { break };
-                let at = [self.composer, self.side_composer]
+                let at = self
+                    .pane_composers
                     .iter()
                     .position(|c| pinned(*c).is_some_and(|c| c.conversation == refused.conv.0))
-                    .unwrap_or(0);
-                let open = pinned([self.timeline, self.side_timeline][at])
-                    .map_or(0, |t| *t.conversation_id());
-                if let Some(c) = pinned([self.composer, self.side_composer][at]) {
+                    .unwrap_or_else(|| usize::try_from(self.active_pane).unwrap_or(0));
+                let open = pinned(self.pane_timelines[at]).map_or(0, |t| *t.conversation_id());
+                if let Some(c) = pinned(self.pane_composers[at]) {
                     c.restore_refused(refused, open);
                 }
             }
@@ -3195,7 +3227,7 @@ impl qobject::App {
                     }
                 }
             }
-            if self.split {
+            if self.layout.groups.len() > 1 {
                 // The viewmodel waits for ONE plan: a composer whose request the other
                 // composer's displaced asks again now (a no-op for a strip that is planned).
                 for c in self.pane_composers {
@@ -3233,6 +3265,12 @@ impl qobject::App {
                     qobject::set_clipboard_text(&QString::from(text.expose().as_str()));
                 }
                 self.as_mut().copy_told(QString::from(answer.told.as_str()));
+            }
+        }
+        if ch.markdown_selected {
+            let answer = shared.borrow_mut().source.take_markdown_selected();
+            if let Some(answer) = answer {
+                self.as_mut().selection_markdown_answered(answer);
             }
         }
         if ch.safety {
@@ -3301,7 +3339,11 @@ impl qobject::App {
         }
         self.as_mut().arm_search();
         self.as_mut().arm_flags();
-        self.as_mut().save_chats();
+        self.as_mut().follow_layout();
+        self.assert_layout_follows();
+        self.as_mut().blank_freed_slots();
+        self.as_mut().refresh_layout_models();
+        self.as_mut().save_layout();
         if side_more.any() {
             shared.borrow_mut().pending.merge(side_more);
             self.apply_pending();
@@ -3381,6 +3423,12 @@ impl qobject::App {
             rust.list_view.applied = None;
             self.as_mut().refresh_conversations();
         }
+        self.with_source(|s| s.set_search_mode(regex, match_case));
+    }
+
+    /// The Search tab's `.*` and `Aa` toggles: the message search asks in that mode and nothing of the chat list
+    /// changes (while the tab owns the search the side field filters chats by their names alone).
+    pub fn set_tab_search_mode(self: Pin<&mut Self>, regex: bool, match_case: bool) {
         self.with_source(|s| s.set_search_mode(regex, match_case));
     }
 
@@ -3819,23 +3867,64 @@ impl qobject::App {
         let Some(shared) = self.shared.clone() else {
             return;
         };
-        // A chat the other pane shows is not opened twice: that pane becomes the active one.
-        if conversation != 0 && self.split {
-            let other = shared
-                .borrow()
-                .source
-                .pane_of(ConversationId(conversation))
-                .map(i32::from);
-            if let Some(pane) = other
-                && pane != self.active_pane
-            {
-                self.as_mut().activate_pane(pane);
-                if let Some(at) = at {
-                    self.jump_to(at.0);
-                }
-                return;
+        if conversation <= 0 {
+            self.close_conversation();
+            return;
+        }
+        let id = ConversationId(conversation);
+        // A chat the other pane shows is not opened twice: the layout reveals its tab, so that
+        // pane becomes the active one.
+        let shown_at = self
+            .layout
+            .groups
+            .iter()
+            .find(|g| g.shown_chat() == Some(id))
+            .map(|g| i32::from(g.slot));
+        let mut fx =
+            self.as_mut()
+                .rust_mut()
+                .layout
+                .open(TabKind::Chat(id), How::Preview, At::Focused);
+        if let Some(pane) = shown_at
+            && pane != self.active_pane
+        {
+            let ch = self.as_mut().carry_out(&fx, None);
+            shared.borrow_mut().pending.merge(ch);
+            // (The in-hand pointers follow the layout's focus even when the source said nothing: the layout may have
+            // moved its focus from a group whose shown tab was a page, which the source never held.)
+            shared.borrow_mut().pending.pane = true;
+            self.as_mut().apply_pending();
+            if let Some(at) = at {
+                self.jump_to(at.0);
+            }
+            return;
+        }
+        // The chat is in the focused group's pane whatever the layout had to do (a merge renamed
+        // its tab ahead of the source): the source opens it there, idempotently.
+        if !fx
+            .iter()
+            .any(|op| matches!(op, PaneOp::Show { conv, .. } if *conv == id))
+        {
+            fx.insert(
+                0,
+                PaneOp::Show {
+                    slot: self.layout.focused_group().slot,
+                    conv: id,
+                    place: kourier_viewmodel::layout::Place::Newest,
+                },
+            );
+        }
+        // The source follows the layout at once: anything the steps below let run (a QML
+        // handler of the list's current row) must find both in step.
+        for op in &fx {
+            if let PaneOp::Show { slot, .. } = op {
+                self.as_mut().ensure_pool_slot(*slot);
             }
         }
+        let ch = self.as_mut().carry_out(&fx, at);
+        // The in-hand pointers follow the layout's focus BEFORE the chat is prepared: opening a chat whose tab stands,
+        // hidden, in another group moves the focus there, and `prepare_open` works on what is in hand.
+        self.as_mut().sync_arrangement();
         let switched = self.as_mut().prepare_open(conversation);
         if switched && conversation != 0 {
             // `timeline.open` (§1.3): from here to the frame that shows the rows.
@@ -3845,16 +3934,6 @@ impl qobject::App {
                 rows: None,
             });
         }
-        let ch = match at {
-            Some(message) => shared
-                .borrow_mut()
-                .source
-                .open_at(ConversationId(conversation), message),
-            None => shared
-                .borrow_mut()
-                .source
-                .open_conversation(Some(ConversationId(conversation))),
-        };
         self.as_mut().refresh_timeline(switched);
         shared.borrow_mut().pending.merge(ch);
         // The list shows the draft of the conversation just left.
@@ -3862,36 +3941,15 @@ impl qobject::App {
         self.apply_pending();
     }
 
-    /// Closes the chat page's conversation.
+    /// Closes the focused group's active tab (the chat page's conversation): its group goes
+    /// when it was the last tab, the last group stays empty.
     pub fn close_conversation(mut self: Pin<&mut Self>) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        if self.split {
-            let active = self.active_pane;
-            self.close_pane(active);
+        let tab = self.layout.focused_group().active;
+        if tab == TabId::NONE || self.visiting {
             return;
         }
         self.as_mut().close_kept();
-        let ch = shared.borrow_mut().source.open_conversation(None);
-        if let Some(c) = pinned(self.conversations) {
-            c.set_current_id(0);
-        }
-        if let Some(c) = pinned(self.composer) {
-            c.set_conversation(0);
-        }
-        if let Some(mut t) = pinned(self.timeline) {
-            t.as_mut().set_header(0, None);
-            t.as_mut().set_paging(Default::default());
-            models::apply(t.as_mut(), &[ListOp::Reset], &[]);
-            t.update_count(0);
-        }
-        shared.borrow_mut().pending.merge(Changes {
-            timeline: false,
-            header: false,
-            ..ch
-        });
-        self.as_mut().apply_pending();
+        self.layout_run(move |l| l.close(tab));
     }
 
     /// Filters the conversation list by `query`.
@@ -4191,6 +4249,256 @@ impl qobject::App {
             return QString::from(file_url(Path::new(&path)).as_str());
         }
         QString::default()
+    }
+
+    /// Whether the open chat lets a message be saved as a file: Export Selected's verdict, the
+    /// header's `export_off` (empty = allowed). A chat that is not open allows nothing.
+    fn markdown_chat_allowed(&self) -> bool {
+        pinned(self.timeline).is_some_and(|t| t.export_off().is_empty())
+    }
+
+    /// The core's answer to Save as Markdown of the selection. At the button it only names the file:
+    /// the dialog starts at the last folder and the suggested name (`markdownSuggested` with message
+    /// -1) and the text is dropped. After the dialog's accept (`SelectionFile::Writing`) the same ask
+    /// is answered again from the core's rows of that moment, and the file is written from this
+    /// answer. Nothing to write or a failed read ends with `markdownFinished`.
+    fn selection_markdown_answered(
+        mut self: Pin<&mut Self>,
+        answer: kourier_viewmodel::SelectionMarkdown,
+    ) {
+        use kourier_viewmodel::SelectionMarkdown;
+        let held = std::mem::take(&mut self.as_mut().rust_mut().selection_markdown);
+        let writing = match &held {
+            SelectionFile::Writing { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let fail = |mut app: Pin<&mut Self>, reason: &str| {
+            app.as_mut().markdown_finished(
+                false,
+                QString::from(writing.as_deref().unwrap_or_default()),
+                QString::default(),
+                QString::from(reason),
+            );
+        };
+        match (answer, held) {
+            (
+                SelectionMarkdown::Ready {
+                    conv,
+                    ids,
+                    text,
+                    lost_styles,
+                    ..
+                },
+                SelectionFile::Writing {
+                    conv: asked,
+                    ids: asked_ids,
+                    dir,
+                    name,
+                },
+            ) => {
+                if (conv, &ids) != (asked, &asked_ids) {
+                    // Another ask's answer: this accept still waits for its own.
+                    self.as_mut().rust_mut().selection_markdown = SelectionFile::Writing {
+                        conv: asked,
+                        ids: asked_ids,
+                        dir,
+                        name,
+                    };
+                    return;
+                }
+                // (The chat's verdict was asked at the accept, `save_markdown`.)
+                if lost_styles > 0 {
+                    tracing::info!(lost_styles, "a selection written with styles dropped");
+                }
+                let file = text.into_inner();
+                self.write_markdown_file(dir, name, Box::new(move || file));
+            }
+            (
+                SelectionMarkdown::Ready {
+                    conv, ids, name, ..
+                },
+                SelectionFile::None | SelectionFile::Dialog { .. },
+            ) => {
+                if !self.markdown_chat_allowed() {
+                    fail(self, "refused");
+                    return;
+                }
+                self.as_mut().rust_mut().selection_markdown = SelectionFile::Dialog { conv, ids };
+                let file_name = name.into_inner();
+                let thread = self.qt_thread();
+                kourier_app::show::start_folder_then(self.last_save_folder(), move |folder| {
+                    let url = file_url(&folder.join(file_name));
+                    let _ = thread.queue(move |app| {
+                        app.markdown_suggested(SELECTION_MARKDOWN, QString::from(url.as_str()));
+                    });
+                });
+            }
+            (SelectionMarkdown::Empty, _) => fail(self, "empty"),
+            (SelectionMarkdown::Failed, _) => fail(self, "other"),
+        }
+    }
+
+    /// The dialog of Save as Markdown ended without an accept (or another dialog or ask replaced it):
+    /// what the selection's ask held goes. An accepted one (writing) is not touched.
+    pub fn markdown_abandon(mut self: Pin<&mut Self>) {
+        if matches!(self.selection_markdown, SelectionFile::Dialog { .. }) {
+            self.as_mut().rust_mut().selection_markdown = SelectionFile::None;
+        }
+    }
+
+    /// Asks where "Save as Markdown…" starts for `message`: answered with `markdownSuggested`
+    /// once the name (built in Rust from the row) and the folder (looked for on a thread) are
+    /// known. `false`: nothing was asked.
+    pub fn ask_markdown(mut self: Pin<&mut Self>, message: i64) -> bool {
+        // Another dialog replaces the selection's: what it held goes.
+        self.as_mut().rust_mut().selection_markdown = SelectionFile::None;
+        let refusal = if !self.markdown_chat_allowed() {
+            Some("refused")
+        } else {
+            None
+        };
+        let name = if refusal.is_some() || message <= 0 {
+            None
+        } else {
+            self.shared
+                .clone()
+                .and_then(|shared| shared.borrow().source.markdown_name(MessageId(message)))
+        };
+        let Some(name) = name else {
+            self.as_mut().markdown_finished(
+                false,
+                QString::default(),
+                QString::default(),
+                QString::from(refusal.unwrap_or("gone")),
+            );
+            return false;
+        };
+        let thread = self.qt_thread();
+        kourier_app::show::start_folder_then(self.last_save_folder(), move |folder| {
+            let url = file_url(&folder.join(name));
+            let _ = thread.queue(move |app| {
+                app.markdown_suggested(message, QString::from(url.as_str()));
+            });
+        });
+        true
+    }
+
+    /// Saves `message` as the file `url` the dialog answered with. A name with an extension was asked
+    /// about replacing by the dialog, so it replaces; one without gets `.md` and never replaces
+    /// ([`kourier_app::save::write_markdown`]). A message's file is read on the Qt thread NOW: the row
+    /// must still be open with its flag; the bytes are made and written on a worker thread. The
+    /// selection's (message -1) asks the core again NOW, and its answer is written
+    /// ([`Self::selection_markdown_answered`]). The chat must still be one Export Selected allows,
+    /// else nothing is written. The name goes on as the dialog gave it (only the writer judges it).
+    pub fn save_markdown(mut self: Pin<&mut Self>, message: i64, url: &QString) {
+        // What the selection's ask held is taken first, so every way out below clears it.
+        let held = std::mem::take(&mut self.as_mut().rust_mut().selection_markdown);
+        let Some(path) = crate::controllers::local_path(url) else {
+            return;
+        };
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        let dir = dir.to_path_buf();
+        let name = name.to_string_lossy().into_owned();
+        let finish = |mut app: Pin<&mut Self>, reason: &str| {
+            app.as_mut().markdown_finished(
+                false,
+                QString::from(name.as_str()),
+                QString::default(),
+                QString::from(reason),
+            );
+        };
+        if !self.markdown_chat_allowed() {
+            finish(self, "refused");
+            return;
+        }
+        if message == SELECTION_MARKDOWN {
+            let SelectionFile::Dialog { conv, ids } = held else {
+                finish(self, "gone");
+                return;
+            };
+            let Some(shared) = self.shared.clone() else {
+                finish(self, "other");
+                return;
+            };
+            self.as_mut().rust_mut().selection_markdown = SelectionFile::Writing {
+                conv,
+                ids: ids.clone(),
+                dir,
+                name,
+            };
+            let changes = shared.borrow_mut().source.markdown_selected(conv, ids);
+            shared.borrow_mut().pending.merge(changes);
+            self.apply_pending();
+            return;
+        }
+        let job = self
+            .shared
+            .clone()
+            .and_then(|shared| shared.borrow().source.markdown_job(MessageId(message)));
+        let Some(job) = job else {
+            finish(self, "gone");
+            return;
+        };
+        // The writer runs on the worker too, inside its `catch_unwind` (M1).
+        self.write_markdown_file(
+            dir,
+            name,
+            Box::new(move || kourier_viewmodel::markdown::write(&job.text, &job.names).text),
+        );
+    }
+
+    /// Writes the file `dir/name` on a worker thread: `make` makes its text there, inside the
+    /// `catch_unwind` (a panic is a failure, never an unwind into C++), and the answer is queued back.
+    /// Only a write that happened updates the last folder.
+    fn write_markdown_file(
+        self: Pin<&mut Self>,
+        dir: PathBuf,
+        name: String,
+        make: Box<dyn FnOnce() -> String + Send>,
+    ) {
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let text = make();
+                kourier_app::save::write_markdown(&dir, &name, text.as_bytes())
+            }));
+            let (saved_as, reason) = match &written {
+                Ok(Ok((bytes, saved_as))) => {
+                    tracing::info!(bytes, "message saved");
+                    (Some(saved_as.clone()), "")
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(class = e.class(), "the message could not be saved");
+                    (None, e.class())
+                }
+                Err(_) => {
+                    tracing::error!("saving a message as Markdown panicked");
+                    (None, "other")
+                }
+            };
+            let _ = thread.queue(move |mut app| {
+                let name = saved_as.clone().unwrap_or(name);
+                let url = if saved_as.is_some() {
+                    if let (Some(handle), Some(dir)) = (app.app.as_ref(), dir.to_str()) {
+                        let dir = dir.to_owned();
+                        handle
+                            .desktop()
+                            .update_prefs(|p| p.last_save_folder = Some(dir));
+                    }
+                    file_url(&dir.join(&name))
+                } else {
+                    String::new()
+                };
+                app.as_mut().markdown_finished(
+                    saved_as.is_some(),
+                    QString::from(name.as_str()),
+                    QString::from(url.as_str()),
+                    QString::from(reason),
+                );
+            });
+        });
     }
 
     /// "Show in Folder": the saved file `url` shown selected in the file manager.
@@ -5105,6 +5413,19 @@ impl qobject::App {
         trace::cpu_ms().1
     }
 
+    /// Holds or finishes the incubations of the engine of `window` (tests, debug builds only).
+    ///
+    /// # Safety
+    ///
+    /// `window` must be null or a live `QObject`.
+    pub unsafe fn hold_incubation(&self, window: *mut QObject, hold: bool) -> bool {
+        if !cfg!(debug_assertions) {
+            return false;
+        }
+        // SAFETY: forwarded caller contract.
+        unsafe { qobject::hold_incubation(window, hold) }
+    }
+
     /// Shows `message` of the open conversation (scrolls to it once it is among the rows).
     pub fn jump_to(self: Pin<&mut Self>, message: i64) {
         if message <= 0 {
@@ -5241,6 +5562,18 @@ impl qobject::App {
         self.as_mut().rust_mut().person_share = view
             .filter(|v| v.share_shown && v.share_note.is_empty())
             .map(|v| (v.account, v.user.clone()));
+        if let Some(v) = view {
+            // (Only the name and the picture: the tab's title; a tab of another person is not kept.)
+            let facts = layout::TabFacts {
+                title: v.name.clone(),
+                avatar_url: v.avatar_url.clone(),
+                ..layout::TabFacts::default()
+            };
+            let key = (v.account.0, v.user.as_str().to_owned());
+            let mut rust = self.as_mut().rust_mut();
+            rust.person_facts.retain(|k, _| *k == key);
+            rust.person_facts.insert(key, facts);
+        }
         let map = match view {
             Some(v) => models::timeline::person_variant(v),
             None => QVariant::from(&QMap::<QMapPair_QString_QVariant>::default()),
@@ -5615,6 +5948,45 @@ impl qobject::App {
             .request_person(account, peer, Some(ConversationId(conv)))
     }
 
+    /// The chat the details tab stands for: a group page's group, else the chat a person's page was
+    /// opened from; 0 for none.
+    fn details_origin_chat(&self) -> i64 {
+        let Some((g, t)) = self.layout.details_tab() else {
+            return 0;
+        };
+        match self.layout.group(g).and_then(|g| g.tab(t)) {
+            Some(tab) => match &tab.kind {
+                TabKind::GroupPage(c) => c.0,
+                _ => tab.origin.map_or(0, |c| c.0),
+            },
+            None => 0,
+        }
+    }
+
+    /// Asks for the page of `user` with no origin chat (a restored details tab).
+    pub(crate) fn show_person_page(mut self: Pin<&mut Self>, account: i64, user: &UserId) -> bool {
+        let Some(shared) = self.shared.clone() else {
+            return false;
+        };
+        self.as_mut().put_person(None);
+        shared
+            .borrow_mut()
+            .source
+            .request_person(AccountId(account), user.clone(), None)
+    }
+
+    /// Asks for the page of group chat `conv` by its own list row (a restored details tab).
+    pub(crate) fn show_group_page(mut self: Pin<&mut Self>, conv: ConversationId) -> bool {
+        let Some(shared) = self.shared.clone() else {
+            return false;
+        };
+        let Some(account) = shared.borrow().source.chat_account(conv) else {
+            return false;
+        };
+        self.as_mut().clear_group();
+        shared.borrow_mut().source.request_group(account, conv)
+    }
+
     /// The person's page is no longer on screen.
     pub fn close_person(mut self: Pin<&mut Self>) {
         // Nothing to copy once the page is gone (the map stays: a Back may show it again,
@@ -5629,7 +6001,13 @@ impl qobject::App {
     /// Asks for the page of a member of the open group (`personLoaded` announces it). The open
     /// chat is the page's origin: it ends with that chat, and with nothing else of the person's.
     pub fn show_person(mut self: Pin<&mut Self>, account: i64, user: &QString) -> bool {
-        let conv = pinned(self.timeline).map_or(0, |t| *t.conversation_id());
+        // The chat the page was opened from: the details tab's (a group page is its own origin), else the open one.
+        let conv = self.details_origin_chat();
+        let conv = if conv != 0 {
+            conv
+        } else {
+            pinned(self.timeline).map_or(0, |t| *t.conversation_id())
+        };
         let Some(shared) = self.shared.clone() else {
             return false;
         };

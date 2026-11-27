@@ -1345,6 +1345,10 @@ impl qobject::ComposerController {
         let skipped = usize::try_from(all.len()).unwrap_or(0) - paths.len();
         let added = paths.len();
         self.as_mut().push_files(paths, false);
+        if added > 0 {
+            // Files in the composer are an edit of the message being written.
+            self.pin_chat(self.conversation);
+        }
         if skipped > 0 {
             // Not a refusal of a file: a link to something on the web is no file to send.
             self.as_mut().set_notice(QString::from(
@@ -1661,6 +1665,7 @@ impl qobject::ComposerController {
         let Some(shared) = self.shared.clone() else {
             return false;
         };
+        self.pin_chat(conversation);
         if *self.edit_id() > 0 {
             return self.send_edit(&shared, conversation, &text.to_string());
         }
@@ -1726,6 +1731,9 @@ impl qobject::ComposerController {
             ids,
         );
         self.as_mut().forwards_changed();
+        if staged {
+            self.pin_chat(target);
+        }
         staged
     }
 
@@ -1859,6 +1867,7 @@ impl qobject::ComposerController {
         let Some(quote) = quote else {
             return false;
         };
+        self.pin_chat(conversation);
         // A reply and an edit exclude each other.
         self.as_mut().cancel_edit();
         self.as_mut()
@@ -1900,6 +1909,7 @@ impl qobject::ComposerController {
         if *self.edit_id() == message {
             return true;
         }
+        self.pin_chat(conversation);
         // Another edit in progress gives the text area back first.
         self.as_mut().cancel_edit();
         self.as_mut().cancel_reply();
@@ -2004,6 +2014,15 @@ impl qobject::ComposerController {
         }
     }
 
+    /// The user edited this chat's composer: its preview tab, if it is one, becomes a normal tab.
+    fn pin_chat(&self, conversation: i64) {
+        if conversation != 0
+            && let Some(app) = self.app.as_deref()
+        {
+            let _ = app.queue(move |app| app.pin_chat(conversation));
+        }
+    }
+
     /// Stores the text of a conversation the composer leaves.
     pub fn save_draft(self: Pin<&mut Self>, conversation: i64, text: &QString) {
         let Some(shared) = self.shared.clone() else {
@@ -2040,6 +2059,10 @@ impl qobject::ComposerController {
 
     /// The user is typing (`true`) or stopped (`false`) in `conversation`.
     pub fn set_typing(self: Pin<&mut Self>, conversation: i64, on: bool) {
+        if on {
+            // `setTyping(true)` comes only from the user's own typing (a restored draft does not send it).
+            self.pin_chat(conversation);
+        }
         if let Some(shared) = self.shared.clone()
             && conversation != 0
         {
@@ -2822,6 +2845,7 @@ mod tests {
                 reply_unsendable: false,
             },
             location: location.to_vec(),
+            unread_metadata: vec![false; kinds.len()],
         };
         let serial = c.strip.serial();
         assert!(c.strip.apply_plan(&PlanAnswer { serial, preview }));

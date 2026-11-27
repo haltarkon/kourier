@@ -43,6 +43,7 @@ fn own_actions() -> MessageActions {
         cancel_sending: false,
         ask_attachments: Vec::new(),
         save_attachments: Vec::new(),
+        save_markdown: true,
         retry: false,
         show_sender: false,
         show_people: Vec::new(),

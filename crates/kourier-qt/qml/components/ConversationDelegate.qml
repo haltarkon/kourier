@@ -120,6 +120,14 @@ Delegates.RoundedItemDelegate {
         onLongPressed: root.menuRequested(longPress.point.position.x, longPress.point.position.y)
     }
 
+    // A press that moves past the start distance drags the chat onto a group of the workbench (L5).
+    PlaceDragger {
+        kind: "chat"
+        ident: root.conversationId
+        title: root.title
+        enabled: App.layout.groupCount > 0
+    }
+
     // The hover button (split view): ONE `Loader`, active only while the row is hovered, a chat is open and the
     // list is not the rail (rows are made many times: no item per row otherwise). The row stays `hovered` while the
     // pointer is on the button (Qt keeps the hover of a hovered item's ancestors), so `active` does not read the
@@ -136,22 +144,19 @@ Delegates.RoundedItemDelegate {
         sourceComponent: QQC2.ToolButton {
             id: button
 
-            // The panes' chats and the split are what this reads: `paneOf` has no change signal.
-            readonly property int pane: {
-                App.split;
-                App.activePane;
-                App.timeline.conversationId;
-                App.sideTimeline.conversationId;
-                return App.paneOf(root.conversationId);
+            // Whether the chat has a tab in any group (`hasTab` has no change signal: the layout's
+            // list of chats is what this reads).
+            readonly property bool closes: {
+                App.layout.chatIds;
+                return App.layout.hasTab(root.conversationId);
             }
-            readonly property bool closes: button.pane >= 0
 
             objectName: "rowHoverButton"
             flat: true
             display: QQC2.AbstractButton.IconOnly
             focusPolicy: Qt.NoFocus
             icon.name: button.closes ? "view-close" : "view-split-left-right"
-            text: button.closes ? L10n.i18nc("@action:button", "Close Chat") : L10n.i18nc("@action:button", "Open in Split View")
+            text: button.closes ? L10n.i18nc("@action:button", "Close Chat") : L10n.i18nc("@action:button", "Open to the Side")
             Accessible.name: button.text
             QQC2.ToolTip.visible: button.hovered
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -288,7 +293,7 @@ Delegates.RoundedItemDelegate {
                             }
                             Kirigami.Icon {
                                 visible: root.muted
-                                source: "notifications-disabled"
+                                source: Icons.mute
                                 width: Kirigami.Units.iconSizes.small
                                 height: Kirigami.Units.iconSizes.small
                                 color: root.quiet

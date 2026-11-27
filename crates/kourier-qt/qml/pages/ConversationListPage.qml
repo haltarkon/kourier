@@ -63,7 +63,20 @@ Kirigami.ScrollablePage {
     // The hits of the message search, under the chats: a header "Messages" and a row per hit,
     // newest first, in the list's footer while a search has any (none without a query, so a
     // picture of the list without one cannot move).
-    readonly property bool hitsShown: App.searchResults.active && App.searchResults.count > 0 && !App.archiveShown
+    readonly property bool hitsShown: App.searchResults.active && App.searchResults.count > 0 && !App.archiveShown && !page.tabOwns
+    // The window has a Search tab (L8b): it OWNS the one message search (the query, the chip, `.*`, Match Case,
+    // Save as Filter and the hits live there). This field filters the chats by their names alone, and the quiet line
+    // under it sends the person to the tab.
+    property bool tabOwns: false
+    // The field holds a text the message search may take into the Search tab ("Open in Tab").
+    readonly property bool canOpenInTab: !page.tabOwns && !App.archiveShown && search.text.trim() !== "" && page.syntaxError === ""
+    // The Search tab's line and button show (the text typed here is not searched in the messages).
+    readonly property bool tabLineShown: page.tabOwns && !App.archiveShown && search.text.trim() !== ""
+    // No chat's name holds the text (the messages are the tab's).
+    readonly property bool noChats: page.tabOwns && !App.archiveShown && search.text.trim() !== "" && list.count === 0
+    // "Open in Tab" and "Search in Tab": the window moves the search into the tab (or this field's text into it).
+    signal openInTabAsked
+    signal searchInTabAsked
     // The hits' rows (null while they are not shown; tests read it).
     property Repeater hitRows: null
     // Search in ONE chat (G1i): the chat the chip names, 0 for none. While it is set the chats
@@ -113,11 +126,11 @@ Kirigami.ScrollablePage {
     // words are trimmed); a bad pattern ends the search instead.
     function runSearch(): void {
         const text = search.text.trim();
-        if (text === "") {
+        if (text === "" || page.tabOwns) {
             return;
         }
         if (page.syntaxError !== "") {
-            App.closeSearch();
+            page.endMessages();
             return;
         }
         page.askedText = text;
@@ -126,9 +139,39 @@ Kirigami.ScrollablePage {
     // The toggles changed: the core asks in the new mode (a search that runs starts again) and the
     // chat titles follow the pattern.
     function modeChanged(): void {
+        if (page.tabOwns) {
+            return;
+        }
         App.setSearchMode(page.regexOn, page.matchCase);
         searchDelay.stop();
         page.runSearch();
+    }
+    // Ends the message search, unless the Search tab owns it (this field's changes then end nothing of it).
+    function endMessages(): void {
+        if (!page.tabOwns) {
+            App.closeSearch();
+        }
+    }
+    // The message search leaves for the Search tab (the window has put the text there): the chip, `.*` and Match Case
+    // are given up and the field is emptied, the chats show as without a query. Called with `tabOwns` already true.
+    function releaseSearch(): void {
+        searchDelay.stop();
+        page.searchChat = 0;
+        if (page.regexOn || page.matchCase) {
+            page.regexOn = false;
+            page.matchCase = false;
+            App.setSearchMode(false, false);
+        }
+        page.askedText = "";
+        page.announcedText = "";
+        search.text = "";
+        App.setSearch("");
+    }
+    // The tab went: what is typed here searches the messages again (nothing is taken from the tab).
+    onTabOwnsChanged: {
+        if (!page.tabOwns && search.text.trim() !== "") {
+            searchDelay.restart();
+        }
     }
     // The pattern becomes a filter: the filter dialog opens with it in Message text.
     function saveAsFilter(): void {
@@ -162,7 +205,7 @@ Kirigami.ScrollablePage {
     property int menuAnnouncedPoliteness: -1
 
     signal openConversation(real id)
-    // The chooser of "Open Chat Beside" (the window's state `choosingBeside`): while it stands a banner
+    // The chooser of "Open to the Side" (the window's state `choosingBeside`): while it stands a banner
     // names the chat it opens beside, and the banner's close button, Escape in the list or in the
     // search field ask the window to end it.
     property bool choosing: false
@@ -172,7 +215,7 @@ Kirigami.ScrollablePage {
     readonly property alias closeChatEntry: closeChatEntry
     readonly property alias swapChatsEntry: swapChatsEntry
     signal chooseCancelled()
-    // The row menu's "Open in Split View" for chat `id`.
+    // The row menu's "Open to the Side" for chat `id`.
     signal openBesideAsked(real id)
     // The row menu's and the hover button's "Close Chat" for chat `id`, and the menu's "Swap Chats".
     signal closeChatAsked(real id)
@@ -210,7 +253,7 @@ Kirigami.ScrollablePage {
                 searchDelay.stop();
                 page.runSearch();
             } else {
-                App.closeSearch();
+                page.endMessages();
             }
         }
         page.focusSearch();
@@ -230,7 +273,7 @@ Kirigami.ScrollablePage {
             page.askedText = text;
             page.runSearch();
         } else {
-            App.closeSearch();
+            page.endMessages();
         }
         search.forceActiveFocus();
     }
@@ -245,7 +288,7 @@ Kirigami.ScrollablePage {
         page.searchChat = 0;
         search.text = "";
         App.setSearch("");
-        App.closeSearch();
+        page.endMessages();
         page.askedText = "";
         return true;
     }
@@ -464,11 +507,11 @@ Kirigami.ScrollablePage {
         rowMenu.offer = offer;
         rowMenu.row = row;
         rowMenu.conversationId = row.conversationId;
-        // "Open in Split View": a chat is open and this one is shown in no pane.
-        rowMenu.beside = App.timeline.conversationId !== 0 && App.paneOf(row.conversationId) < 0;
-        // "Close Chat" / "Swap Chats": this chat is shown in a pane (the swap needs the split).
-        rowMenu.shownInPane = App.paneOf(row.conversationId) >= 0;
-        rowMenu.swappable = rowMenu.shownInPane && App.split;
+        // "Open to the Side": a chat is open and this one has no tab in any group.
+        rowMenu.beside = App.timeline.conversationId !== 0 && !App.layout.hasTab(row.conversationId);
+        // "Close Chat": the chat is a tab; "Swap Chats": it is the shown tab of a group and exactly two groups stand.
+        rowMenu.shownInPane = App.layout.hasTab(row.conversationId);
+        rowMenu.swappable = App.layout.chatShown(row.conversationId) && App.layout.groupCount === 2;
         // Whatever line the menu shows (the sync switch's reason, or the pin limit's) a screen
         // reader hears too.
         if (rowMenu.line !== "") {
@@ -558,18 +601,29 @@ Kirigami.ScrollablePage {
     topPadding: 0
     bottomPadding: 0
 
-    // The split's layout asks for the rail (`MainWindow.splitLayout`): the list narrowed to a column of avatars
+    // The rail (L4b brings it back): the list narrowed to a column of avatars
     // with their unread counts, a chat's name as its tooltip; no search field. A click opens a chat as ever.
     property bool rail: false
     readonly property real fullWidth: Kirigami.Units.gridUnit * 21
     readonly property real railWidth: Kirigami.Units.gridUnit * 4
-    Kirigami.ColumnView.minimumWidth: page.rail ? page.railWidth : Kirigami.Units.gridUnit * 17
-    Kirigami.ColumnView.maximumWidth: page.rail ? page.railWidth : Kirigami.Units.gridUnit * 24
-    Kirigami.ColumnView.preferredWidth: page.rail ? page.railWidth : page.fullWidth
+    // The column's width, said by the window (the rail's, or the side area's: 21 grid units or what the divider set).
+    property real columnWidth: page.fullWidth
+    // The Search view of a window that only holds the rail: the column grows over the grid for as long as the
+    // overlay stands (the window keeps the workbench where it was); the page looks like the full list meanwhile.
+    property bool overlaid: false
+    readonly property bool railLook: page.rail && !page.overlaid
+    z: page.overlaid ? 10 : 0
+    // The column fills the room only when it stands alone: ColumnView makes the LAST page fill otherwise, and the list
+    // is the last page when the side area is at the window's end edge (L6c).
+    property bool fillsColumn: true
+    Kirigami.ColumnView.fillWidth: page.fillsColumn
+    Kirigami.ColumnView.minimumWidth: page.columnWidth
+    Kirigami.ColumnView.maximumWidth: page.columnWidth
+    Kirigami.ColumnView.preferredWidth: page.columnWidth
 
     header: QQC2.Control {
         // (The rail has no room for the search, the banners and the account's notice.)
-        visible: !page.rail
+        visible: !page.railLook
         topPadding: Kirigami.Units.smallSpacing
         bottomPadding: Kirigami.Units.smallSpacing
         leftPadding: Kirigami.Units.largeSpacing
@@ -577,7 +631,7 @@ Kirigami.ScrollablePage {
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
 
-            // The chooser of "Open Chat Beside": the next chat picked here opens beside the open one. The banner is
+            // The chooser of "Open to the Side": the next chat picked here opens beside the open one. The banner is
             // made only while the chooser stands (the list page is made at the start, and an inline message with its
             // action bar is no small item; `chooseBanner` is null otherwise).
             Loader {
@@ -631,7 +685,7 @@ Kirigami.ScrollablePage {
                         id: chipItem
 
                         objectName: "search-chip"
-                        visible: page.chipShown
+                        visible: page.chipShown && !page.tabOwns
                         Layout.alignment: Qt.AlignVCenter
                         Layout.preferredWidth: chipRow.implicitWidth + Kirigami.Units.smallSpacing * 2
                         // (Not tied to the field's width: the field takes what the chip leaves.)
@@ -725,7 +779,7 @@ Kirigami.ScrollablePage {
                         App.setSearch(page.chipShown ? "" : text);
                         if (text.trim() === "") {
                             searchDelay.stop();
-                            App.closeSearch();
+                            page.endMessages();
                         } else {
                             searchDelay.restart();
                         }
@@ -777,6 +831,7 @@ Kirigami.ScrollablePage {
                     id: regexButton
 
                     objectName: "search-regex"
+                    visible: !page.tabOwns
                     checkable: true
                     checked: page.regexOn
                     text: ".*"
@@ -795,6 +850,7 @@ Kirigami.ScrollablePage {
                     id: matchCaseButton
 
                     objectName: "search-match-case"
+                    visible: !page.tabOwns
                     checkable: true
                     checked: page.matchCase
                     enabled: page.regexOn
@@ -807,6 +863,50 @@ Kirigami.ScrollablePage {
                         page.matchCase = matchCaseButton.checked;
                         page.modeChanged();
                     }
+                }
+                // "Open in Tab" (L8b): the search moves into the window's one Search tab.
+                QQC2.ToolButton {
+                    id: openInTabButton
+
+                    objectName: "search-open-tab"
+                    visible: page.canOpenInTab
+                    icon.name: "tab-new"
+                    // (No taller than `.*`: the field's line, and every row under it, keep their place.)
+                    icon.width: Kirigami.Units.iconSizes.small
+                    icon.height: Kirigami.Units.iconSizes.small
+                    Layout.maximumHeight: regexButton.implicitHeight
+                    display: QQC2.AbstractButton.IconOnly
+                    text: L10n.i18nc("@action:button", "Open in Tab")
+                    Accessible.name: text
+                    QQC2.ToolTip.visible: openInTabButton.hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    QQC2.ToolTip.text: L10n.i18nc("@info:tooltip", "Open this search in a tab, with room for longer lines")
+                    onClicked: page.openInTabAsked()
+                }
+            }
+            // While the Search tab stands this field searches the chats by name only.
+            RowLayout {
+                objectName: "search-tab-line"
+                visible: page.tabLineShown
+                spacing: Kirigami.Units.smallSpacing
+                Layout.fillWidth: true
+
+                QQC2.Label {
+                    text: L10n.i18nc("@info:status", "Messages are searched in the Search tab")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Style.secondary(Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                }
+                QQC2.Button {
+                    objectName: "search-in-tab"
+                    flat: true
+                    text: L10n.i18nc("@action:button", "Search in Tab")
+                    Accessible.name: text
+                    onClicked: page.searchInTabAsked()
                 }
             }
             // The pattern's problem and where, under the field; "Save as Filter" for a valid one.
@@ -950,13 +1050,13 @@ Kirigami.ScrollablePage {
         // The way into the archive: the last row, its own stop of the keyboard (below). While a
         // search has hits, the footer holds them instead (the entry never shows with a query).
         header: page.chatsHeaderShown ? chatsHeaderComponent : null
-        footer: page.rail ? null : (page.hitsShown ? hitsComponent : (page.entryShown ? archiveEntryComponent : null))
+        footer: page.railLook ? null : (page.hitsShown ? hitsComponent : (page.entryShown ? archiveEntryComponent : null))
 
         delegate: ConversationDelegate {
             id: row
 
             width: ListView.view.width
-            rail: page.rail
+            rail: page.railLook
             highlighted: App.conversations.currentId === conversationId
             onClicked: page.openConversation(conversationId)
             onMenuRequested: (x, y) => page.openMenu(row, x, y)
@@ -985,7 +1085,7 @@ Kirigami.ScrollablePage {
             // which is no reason to say there is no conversation. Nor while the search found
             // messages: the hits are the list then.
             visible: page.rowsShown && list.count === 0 && !page.entryShown && !page.hitsShown && emptyList.text !== ""
-            icon.name: App.archiveShown ? "archive-insert" : "dialog-messages"
+            icon.name: App.archiveShown ? Icons.archive : Icons.message
             // After a capped search with no hit: another round of the search.
             helpfulAction: Kirigami.Action {
                 visible: page.cappedEmpty
@@ -1004,7 +1104,7 @@ Kirigami.ScrollablePage {
                     if (page.cappedEmpty) {
                         return L10n.i18nc("@info:placeholder", "Kourier looked through many messages and found none yet.");
                     }
-                    return page.noResults ? L10n.i18nc("@info:placeholder, %1 what was searched for", "No results for “%1”", Style.plain(emptyList.query)) : "";
+                    return page.noResults || page.noChats ? L10n.i18nc("@info:placeholder, %1 what was searched for", "No results for “%1”", Style.plain(emptyList.query)) : "";
                 }
                 switch (emptyList.phase) {
                 case "waiting":
@@ -1086,7 +1186,7 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.largeSpacing
 
                 Kirigami.Icon {
-                    source: "archive-insert"
+                    source: Icons.archive
                     implicitWidth: Kirigami.Units.iconSizes.smallMedium
                     implicitHeight: Kirigami.Units.iconSizes.smallMedium
                     Layout.alignment: Qt.AlignVCenter
@@ -1206,7 +1306,7 @@ Kirigami.ScrollablePage {
         required property Item title
         readonly property Kirigami.GlobalDrawer drawer: ((QQC2.ApplicationWindow.window as Kirigami.ApplicationWindow)?.globalDrawer as Kirigami.GlobalDrawer) ?? null
         readonly property bool handleShown: pillHost.drawer !== null && pillHost.drawer.modal && pillHost.drawer.handleVisible && pillHost.drawer.enabled
-        readonly property bool wanted: pillHost.drawer !== null && pillHost.drawer.modal && App.hiddenUnread > 0
+        readonly property bool wanted: pillHost.drawer !== null && pillHost.drawer.modal && pillHost.drawer.enabled && App.hiddenUnread > 0
         // The pill (null until first needed; tests read it through the title).
         property Item pill: null
         onWantedChanged: pillHost.make()
@@ -1268,7 +1368,7 @@ Kirigami.ScrollablePage {
             Layout.minimumWidth: 0
             Layout.maximumWidth: implicitWidth
             // (The rail has no room for a title: none is shown, the sidebar beside it has its own buttons.)
-            implicitWidth: page.rail ? 0 : Math.ceil(chatsFull.advanceWidth + chatsTitleItem.lead)
+            implicitWidth: page.railLook ? 0 : Math.ceil(chatsFull.advanceWidth + chatsTitleItem.lead)
             implicitHeight: Math.ceil(chatsHeadingText.implicitHeight)
 
             TextMetrics {
@@ -1279,7 +1379,7 @@ Kirigami.ScrollablePage {
             Kirigami.Heading {
                 id: chatsHeadingText
                 objectName: "chatsHeadingText"
-                visible: !page.rail
+                visible: !page.railLook
                 anchors.fill: parent
                 anchors.leftMargin: chatsTitleItem.lead
                 maximumLineCount: 1
@@ -1373,7 +1473,7 @@ Kirigami.ScrollablePage {
         property real conversationId: 0
         // `App.chatOffer` of that chat, when the menu opened.
         property var offer: ({})
-        // Whether "Open in Split View" is offered for that chat, when the menu opened.
+        // Whether "Open to the Side" is offered for that chat, when the menu opened.
         property bool beside: false
         // Whether the chat is shown in a pane, and whether the split is on too (when the menu opened).
         property bool shownInPane: false
@@ -1412,7 +1512,7 @@ Kirigami.ScrollablePage {
             rowMenu.muteItem.visible = Qt.binding(() => rowMenu.offer.on === true && rowMenu.offer.muteOffered === true && rowMenu.offer.muted !== true);
             rowMenu.muteItem.enabled = Qt.binding(() => rowMenu.muteItem.visible);
             rowMenu.muteItem.height = Qt.binding(() => rowMenu.muteItem.visible ? rowMenu.muteItem.implicitHeight : 0);
-            rowMenu.muteItem.icon.name = "player-volume-muted";
+            rowMenu.muteItem.icon.name = Icons.mute;
         }
 
         QQC2.MenuItem {
@@ -1424,7 +1524,7 @@ Kirigami.ScrollablePage {
             enabled: visible
             height: visible ? implicitHeight : 0
             icon.name: "view-split-left-right"
-            text: L10n.i18nc("@action:inmenu", "Open in Split View")
+            text: L10n.i18nc("@action:inmenu", "Open to the Side")
             onTriggered: page.openBesideAsked(rowMenu.conversationId)
         }
 
@@ -1461,7 +1561,7 @@ Kirigami.ScrollablePage {
             // Disabled while hidden: the keyboard would reach an invisible item otherwise.
             enabled: visible
             height: visible ? implicitHeight : 0
-            icon.name: "mail-mark-read"
+            icon.name: Icons.markRead
             text: L10n.i18nc("@action:inmenu", "Mark as Read")
             onTriggered: App.markRead(rowMenu.conversationId)
         }
@@ -1472,7 +1572,7 @@ Kirigami.ScrollablePage {
             visible: rowMenu.offer.shown === true && !markReadEntry.visible
             enabled: visible && rowMenu.offer.on === true
             height: visible ? implicitHeight : 0
-            icon.name: "mail-mark-unread"
+            icon.name: Icons.markUnread
             text: L10n.i18nc("@action:inmenu", "Mark as Unread")
             Accessible.description: markUnreadEntry.enabled ? "" : rowMenu.why
             onTriggered: App.setMarkedUnread(rowMenu.conversationId, true)
@@ -1566,7 +1666,7 @@ Kirigami.ScrollablePage {
             visible: rowMenu.offer.shown === true && rowMenu.offer.muteOffered === true && (muteFlat.muted || rowMenu.offer.on !== true)
             enabled: visible && muteFlat.muted && rowMenu.offer.on === true
             height: visible ? implicitHeight : 0
-            icon.name: muteFlat.muted ? "player-volume" : "player-volume-muted"
+            icon.name: muteFlat.muted ? Icons.unmute : Icons.mute
             text: muteFlat.muted ? L10n.i18nc("@action:inmenu", "Unmute") : L10n.i18nc("@action:inmenu", "Mute")
             Accessible.description: muteFlat.enabled ? "" : rowMenu.why
             onTriggered: App.unmute(rowMenu.conversationId)
@@ -1579,7 +1679,7 @@ Kirigami.ScrollablePage {
             visible: rowMenu.offer.shown === true
             enabled: visible && rowMenu.offer.on === true
             height: visible ? implicitHeight : 0
-            icon.name: archiveMenuEntry.archived ? "archive-remove" : "archive-insert"
+            icon.name: archiveMenuEntry.archived ? Icons.unarchive : Icons.archive
             text: archiveMenuEntry.archived ? L10n.i18nc("@action:inmenu", "Unarchive") : L10n.i18nc("@action:inmenu", "Archive")
             Accessible.description: archiveMenuEntry.enabled ? "" : rowMenu.why
             onTriggered: archiveMenuEntry.archived ? page.unarchiveAsked(rowMenu.conversationId) : page.archiveAsked(rowMenu.conversationId)

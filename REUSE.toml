@@ -27,6 +27,7 @@ SPDX-PackageName = "Kourier"
 path = [
     "crates/**/*.rs",
     "xtask/**/*.rs",
+    "xtask/assets/perf-layout-*.json",
     "fuzz/**/*.rs",
     "crates/**/*.qml",
     "crates/**/*.cpp",
@@ -37,6 +38,7 @@ path = [
     "scripts/*.py",
     "**/*.md",
     "crates/kourier-qt/icons/*.svg",
+    "crates/kourier-qt/icons/breeze/**/*.svg",
     "packaging/*.svg",
     "po/**",
     "docs/screenshots/*.png",

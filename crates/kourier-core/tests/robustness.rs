@@ -1114,6 +1114,26 @@ async fn a_backend_that_is_still_linking_gets_no_download_confirmation_or_answer
     env.handle.send(UiCommand::UiReady).expect("send");
     let account = add_account(&mut env).await;
     let uuid = env.account(account).await.expect("account").uuid;
+    // The first link: the second code is scanned; the phone unlinks the device at once.
+    // STRIKE 1 (2026-11-20, lane-layout's full ci at load 14, "the first QR code: Elapsed"): the
+    // wait read a `resubscribe()`d receiver, which sees only what is sent AFTER it, so a first
+    // login step sent before (between `AccountAdded` and here) was never seen. The env's own
+    // receiver has every event since the core started.
+    env.event("the first QR code", |e| {
+        matches!(e, UiEvent::LoginStep { .. }).then_some(())
+    })
+    .await;
+    let start = env.clock.now_ms();
+    sleeping_until(&env, start + 30_000).await;
+    env.clock.advance(Duration::from_secs(30));
+    account_state(&env, account, "logged out", logged_out).await;
+    let attachment = kourier_model::AttachmentId(env.peek(|c| {
+        c.query_row("SELECT id FROM attachments", [], |r| r.get(0))
+            .expect("the video")
+    }));
+
+    // The relink shows its first code and waits for the scan. This receiver is made BEFORE the
+    // relink is asked for, so it sees the relink's first step (and none of the first link's).
     let first_code = |env: &mut Env| {
         let pending = env.events.resubscribe();
         async move {
@@ -1125,20 +1145,6 @@ async fn a_backend_that_is_still_linking_gets_no_download_confirmation_or_answer
             }
         }
     };
-    // The first link: the second code is scanned; the phone unlinks the device at once.
-    tokio::time::timeout(WAIT, first_code(&mut env))
-        .await
-        .expect("the first QR code");
-    let start = env.clock.now_ms();
-    sleeping_until(&env, start + 30_000).await;
-    env.clock.advance(Duration::from_secs(30));
-    account_state(&env, account, "logged out", logged_out).await;
-    let attachment = kourier_model::AttachmentId(env.peek(|c| {
-        c.query_row("SELECT id FROM attachments", [], |r| r.get(0))
-            .expect("the video")
-    }));
-
-    // The relink shows its first code and waits for the scan.
     let code = first_code(&mut env);
     relink(&env, account);
     tokio::time::timeout(WAIT, code)

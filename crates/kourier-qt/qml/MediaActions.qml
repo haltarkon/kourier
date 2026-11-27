@@ -32,6 +32,23 @@ QtObject {
     // Save these attachments (their numbers) to a folder: one asks where, several ask for a folder
     // (the window asks, `App.askSave` / `App.saveAll`); only ones the core listed as savable.
     signal saveRequested(var attachments)
+    // Save the text of this message as a Markdown file (the window asks `App.askMarkdown` for the name,
+    // opens the save dialog and hands the answer to `App.saveMarkdown`); only for a message whose
+    // row offers it.
+    signal saveMarkdownRequested(real message)
+
+    // The selection bar's Save as Markdown…: the window guards, then asks `chatModel` (the bar's
+    // timeline model) with `saveSelectedMarkdown()` and expects the answer as message number -1 of
+    // the dialog.
+    signal saveSelectionMarkdownRequested(var chatModel)
+
+    function saveSelectionMarkdown(chatModel: var): void {
+        saveSelectionMarkdownRequested(chatModel);
+    }
+
+    function saveMarkdown(message: real): void {
+        saveMarkdownRequested(message);
+    }
 
     function view(attachment: real, url: string, animated: bool, media: bool, message: real): void {
         viewRequested(attachment, url, animated, media, message);

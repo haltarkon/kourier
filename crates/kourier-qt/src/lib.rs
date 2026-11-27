@@ -21,6 +21,7 @@ pub mod dev_ffi;
 pub mod kde;
 pub mod kde_ffi;
 pub mod l10n;
+pub mod layout_api;
 pub mod media;
 pub mod models;
 pub mod pump;
@@ -35,9 +36,10 @@ use cxx_qt_lib_extras::QApplication;
 use kourier_app::AppHandle;
 
 pub use bridge::qobject::{
-    AccountListModel, App, ComposerController, ConversationListModel, EmojiLists, EmojiModel,
-    FilterListModel, ForwardTargetListModel, LoginController, MediaListModel, MemberListModel,
-    SearchListModel, SettingsController, ShareTargetListModel, TimelineModel,
+    AccountListModel, App, ComposerController, ConversationListModel, DividerListModel, EmojiLists,
+    EmojiModel, FilterListModel, ForwardTargetListModel, GroupListModel, LayoutController,
+    LoginController, MediaListModel, MemberListModel, SearchListModel, SettingsController,
+    ShareTargetListModel, TabListModel, TimelineModel,
 };
 
 /// Desktop file name, Wayland `app_id` and D-Bus name.
@@ -136,7 +138,7 @@ const MAIN_QML: &str = "qrc:/qt/qml/app/kourier/qml/Main.qml";
 /// `muteuntil` = the open chat with the "Mute Until" dialog; `chatmenu` = the open chat with its
 /// overflow menu; `chatmenuoff` = the same with the account's sync switch turned off (every entry
 /// greyed, the reason wrapped under Archive).
-pub const PAGES: [&str; 112] = [
+pub const PAGES: [&str; 120] = [
     "welcome",
     "link",
     "qr",
@@ -152,6 +154,8 @@ pub const PAGES: [&str; 112] = [
     "album",
     "albumviewer",
     "viewerzoom",
+    "viewerfull",
+    "viewertab",
     "revisions",
     "compact",
     "quotes",
@@ -234,6 +238,7 @@ pub const PAGES: [&str; 112] = [
     "chatmenu",
     "chatmenuoff",
     "searchresults",
+    "searchtab",
     "searchchat",
     "searchindexing",
     "emojipicker",
@@ -249,13 +254,30 @@ pub const PAGES: [&str; 112] = [
     "split",
     "splitnarrow",
     "splitpick",
+    "tabs",
+    "grid",
+    "sideright",
+    "settingstab",
+    "persontab",
 ];
 
 /// Registers the `image://kourier` and `image://kourierart` providers on `engine` (before it
-/// loads QML; §8.6). [`run`] does it; tests that create their own engine call it too.
+/// loads QML; §8.6) and its guard of incubations ([`guard_incubation`]). [`run`] does it;
+/// tests that create their own engine call it too.
 pub fn install_image_provider(mut engine: std::pin::Pin<&mut QQmlApplicationEngine>) {
+    guard_incubation(engine.as_mut());
     bridge::qobject::install_art_provider(engine.as_mut());
     bridge::qobject::install_image_provider(engine, media::read);
+}
+
+/// Makes every deferred deletion of the process (`deleteLater`, QML's `destroy()`, a delegate a
+/// view lets go) wait until `engine` has finished its pending incubations: Kirigami's toolbar
+/// buttons make their menus by an incubation that nothing cancels when the button goes, and one
+/// that ran after its button was deleted crashed the app (`cpp/incubation.h`).
+/// [`install_image_provider`] does it; a test that builds an engine without the providers calls
+/// it alone.
+pub fn guard_incubation(engine: std::pin::Pin<&mut QQmlApplicationEngine>) {
+    bridge::qobject::finish_incubation_before_deletes(engine);
 }
 
 /// How the UI starts (from the command line, §8.2).
@@ -277,33 +299,13 @@ pub struct UiOptions {
     /// runs (`startup`, `session[:<idle seconds>]`, `notify`; `cargo xtask perf`).
     #[cfg(feature = "perf")]
     pub perf_scenario: Option<String>,
-    /// TEST ONLY (split view S4): a fixture run that behaves as a normal start for the restore
-    /// of the open chats: the App writes these chats (by row of the list, or by id) and the
-    /// divider's share into the fixture's own preferences first and then reads them back as a
-    /// real start does. A real run never sets it (the binary builds its options without it).
-    pub restore_seed: Option<RestoreSeed>,
-}
-
-/// One chat of a [`RestoreSeed`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SeedChat {
-    /// None stored.
-    None,
-    /// The chat at this row of the list (inbox, newest first).
-    Row(usize),
-    /// This conversation id, whether or not it exists.
-    Id(i64),
-}
-
-/// What a test stores before the restore ([`UiOptions::restore_seed`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RestoreSeed {
-    /// `open-chat`.
-    pub open: SeedChat,
-    /// `split-chat`.
-    pub split: SeedChat,
-    /// `split-width` in thousandths.
-    pub width_permille: u16,
+    /// TEST ONLY: a fixture run that behaves as a normal start for the restore of the open
+    /// chats: the App writes this text as the preference `layout` (the saved form of
+    /// `kourier_viewmodel::layout`, `Layout::to_saved`) into the fixture's own preferences first
+    /// and reads it back as a real start does. In the text `ROW<n>` stands for the id of the
+    /// chat at row n of the list (inbox, newest first), so a test names chats before the core
+    /// has ids. A real run never sets it (the binary builds its options without it).
+    pub restore_seed: Option<String>,
 }
 
 /// What `App` needs from the running app: commands, events and facts (§8.1).

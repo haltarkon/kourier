@@ -288,6 +288,9 @@ async fn a_qr_link_is_done_only_after_the_core_acked_and_the_first_connect() {
     let mut h = H::start(StartMode::Fresh);
     h.send(qr_login()).await;
     let client = h.client(0).await;
+    // The factory lists the client when it is made, and the actor starts it after that on its own task: wait for the
+    // first call (a read right after `client(0)` found none once, in a ci --quick on a loaded PC).
+    eventually(|| !client.session.calls().is_empty()).await;
     assert_eq!(client.session.calls(), [Call::Start]);
 
     client.tap.deliver(qr("code-one"));

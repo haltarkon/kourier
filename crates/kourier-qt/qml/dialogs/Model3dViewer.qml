@@ -17,7 +17,7 @@ import app.kourier
 // up stays up), "Free Rotation" (trackball: quaternion); wheel zooms to the cursor; right or
 // middle drag pans; double click fits. The model is Z up (the printer convention) and stays put:
 // the camera does not move, the model turns.
-QQC2.Popup {
+ViewerFrame {
     id: root
     objectName: "model3dViewer"
 
@@ -190,23 +190,6 @@ QQC2.Popup {
         }
     }
 
-    parent: QQC2.Overlay.overlay
-    x: 0
-    y: 0
-    width: parent ? parent.width : 0
-    height: parent ? parent.height : 0
-    modal: true
-    focus: true
-    padding: 0
-    closePolicy: QQC2.Popup.CloseOnEscape
-
-    Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
-    Kirigami.Theme.inherit: false
-
-    background: Rectangle {
-        color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.92)
-    }
-
     ModelData {
         id: modelData
         attachment: root.attachment
@@ -219,176 +202,178 @@ QQC2.Popup {
         }
     }
 
-    contentItem: Item {
-        id: stage
-        focus: true
-        Keys.onPressed: event => {
-            if (event.matches(StandardKey.Save)) {
-                root.save();
-                event.accepted = true;
-            }
-        }
-
-        View3D {
-            id: view
-            objectName: "view3d"
-            anchors.fill: parent
-            anchors.topMargin: header.height
-            environment: SceneEnvironment {
-                backgroundMode: SceneEnvironment.Transparent
-                antialiasingMode: SceneEnvironment.MSAA
-                antialiasingQuality: SceneEnvironment.High
-            }
-
-            Node {
-                id: pivot
-                rotation: root.trackball
-                Model {
-                    objectName: "model3d"
-                    // The model's box centre sits in the middle of the turn.
-                    position: Qt.vector3d(-modelData.centerX, -modelData.centerY, -modelData.centerZ)
-                    geometry: ProceduralMesh {
-                        id: mesh
-                    }
-                    // Solid: PrincipledMaterial. Wireframe: the same face shading from the
-                    // engine's lights through a CustomMaterial that darkens the triangle edges.
-                    materials: root.wireframe ? [wireMaterial] : [solidMaterial]
-                }
-                // The printer box: faces at low alpha (unlit, both sides) and its edges as thin
-                // unlit bars. Z up like the model; the floor on the model's lowest point.
-                Node {
-                    id: boxNode
-                    objectName: "model3dBoxNode"
-                    visible: root.box !== null && modelData.ready
-                    position: Qt.vector3d(0, 0, root.box ? -modelData.boxZ / 2 + root.box.h / 2 : 0)
-                    Model {
-                        objectName: "model3dBoxFaces"
-                        source: "#Cube"
-                        scale: root.box ? Qt.vector3d(root.box.w / 100, root.box.d / 100, root.box.h / 100) : Qt.vector3d(1, 1, 1)
-                        materials: PrincipledMaterial {
-                            lighting: PrincipledMaterial.NoLighting
-                            baseColor: Kirigami.Theme.highlightColor
-                            opacity: 0.13
-                            alphaMode: PrincipledMaterial.Blend
-                            cullMode: Material.NoCulling
-                        }
-                    }
-                    Repeater3D {
-                        model: root.boxEdges.length
-                        Model {
-                            required property int index
-                            readonly property var bar: root.boxEdges[index]
-                            source: "#Cube"
-                            position: Qt.vector3d(bar[0], bar[1], bar[2])
-                            scale: Qt.vector3d(bar[3] / 100, bar[4] / 100, bar[5] / 100)
-                            materials: PrincipledMaterial {
-                                lighting: PrincipledMaterial.NoLighting
-                                baseColor: Kirigami.Theme.textColor
-                                cullMode: Material.NoCulling
-                            }
-                        }
-                    }
-                }
-                PrincipledMaterial {
-                    id: solidMaterial
-                    baseColor: modelData.coloured ? "white" : Style.modelColour
-                    vertexColorsEnabled: modelData.coloured
-                    roughness: 0.55
-                    metalness: 0
-                    cullMode: Material.NoCulling
-                }
-                CustomMaterial {
-                    id: wireMaterial
-                    property color baseColor: Style.modelColour
-                    shadingMode: CustomMaterial.Shaded
-                    cullMode: Material.NoCulling
-                    fragmentShader: modelData.coloured ? "qrc:/qt/qml/app/kourier/shaders/wirecolor.frag" : "qrc:/qt/qml/app/kourier/shaders/wire.frag"
-                }
-            }
-
-            PerspectiveCamera {
-                position: Qt.vector3d(root.panX, root.panY, root.distance)
-                fieldOfView: root.fov
-                // (Far out, around a printer box, the near plane moves out too: depth precision.)
-                clipNear: Math.max(0.01, root.radius * 0.01, root.distance * 0.002)
-                clipFar: (root.distance + root.radius) * 4
-            }
-            DirectionalLight {
-                eulerRotation.x: -35
-                eulerRotation.y: -30
-                brightness: 1.0
-                // A face turned away from both lights stays readable (the still's floor is ~0.45).
-                ambientColor: Qt.rgba(0.38, 0.38, 0.38, 1)
-            }
-            DirectionalLight {
-                eulerRotation.x: -10
-                eulerRotation.y: 150
-                brightness: 0.35
-            }
-        }
-
-        MouseArea {
-            id: mouse
-            objectName: "model3dMouse"
-            anchors.fill: view
-            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-            property point last
-            onPressed: event => {
-                mouse.last = Qt.point(event.x, event.y);
-            }
-            onPositionChanged: event => {
-                const dx = event.x - mouse.last.x;
-                const dy = event.y - mouse.last.y;
-                mouse.last = Qt.point(event.x, event.y);
-                if (event.buttons & Qt.LeftButton) {
-                    root.rotate(dx, dy);
-                } else if (event.buttons & (Qt.RightButton | Qt.MiddleButton)) {
-                    root.pan(dx, dy, mouse.height);
-                }
-            }
-            onWheel: wheel => {
-                root.zoom(wheel.angleDelta.y, (wheel.x / mouse.width) * 2 - 1, 1 - (wheel.y / mouse.height) * 2, mouse.width / Math.max(1, mouse.height));
-            }
-            onDoubleClicked: root.fit()
-        }
-
-        Spinner {
-            anchors.centerIn: parent
-            running: !modelData.ready && !modelData.failed && !root.openFailed
-        }
-
-        Kirigami.PlaceholderMessage {
-            anchors.centerIn: parent
-            width: parent.width - Kirigami.Units.gridUnit * 8
-            visible: modelData.failed || root.openFailed
-            icon.name: "image-missing"
-            text: L10n.i18nc("@info:placeholder", "The model could not be opened")
-        }
-
-        Model3dHeader {
-            id: header
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            name: root.name
-            attachment: root.attachment
-            saveOffered: root.saveOffered
-            threeD: true
-            sizeText: modelData.ready ? L10n.i18nc("@info size of a 3D model in millimetres: width, depth, height", "%1 × %2 × %3 mm", Number(modelData.boxX.toFixed(modelData.boxX < 10 ? 1 : 0)), Number(modelData.boxY.toFixed(modelData.boxY < 10 ? 1 : 0)), Number(modelData.boxZ.toFixed(modelData.boxZ < 10 ? 1 : 0))) : ""
-            detailText: modelData.ready ? L10n.i18ncp("@info:tooltip, %1 the number of triangles", "%1 triangle", "%1 triangles", modelData.triangles) : ""
-            onViewSelected: which => root.showView(which)
-            onSaveRequested: root.save()
-            onCloseRequested: root.close()
+    Keys.onPressed: event => {
+        if (event.matches(StandardKey.Save)) {
+            root.save();
+            event.accepted = true;
         }
     }
 
-    onOpened: {
-        stage.forceActiveFocus();
+    View3D {
+        id: view
+        objectName: "view3d"
+        anchors.fill: parent
+        anchors.topMargin: header.height
+        environment: SceneEnvironment {
+            backgroundMode: SceneEnvironment.Transparent
+            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingQuality: SceneEnvironment.High
+        }
+
+        Node {
+            id: pivot
+            rotation: root.trackball
+            Model {
+                objectName: "model3d"
+                // The model's box centre sits in the middle of the turn.
+                position: Qt.vector3d(-modelData.centerX, -modelData.centerY, -modelData.centerZ)
+                geometry: ProceduralMesh {
+                    id: mesh
+                }
+                // Solid: PrincipledMaterial. Wireframe: the same face shading from the
+                // engine's lights through a CustomMaterial that darkens the triangle edges.
+                materials: root.wireframe ? [wireMaterial] : [solidMaterial]
+            }
+            // The printer box: faces at low alpha (unlit, both sides) and its edges as thin
+            // unlit bars. Z up like the model; the floor on the model's lowest point.
+            Node {
+                id: boxNode
+                objectName: "model3dBoxNode"
+                visible: root.box !== null && modelData.ready
+                position: Qt.vector3d(0, 0, root.box ? -modelData.boxZ / 2 + root.box.h / 2 : 0)
+                Model {
+                    objectName: "model3dBoxFaces"
+                    source: "#Cube"
+                    scale: root.box ? Qt.vector3d(root.box.w / 100, root.box.d / 100, root.box.h / 100) : Qt.vector3d(1, 1, 1)
+                    materials: PrincipledMaterial {
+                        lighting: PrincipledMaterial.NoLighting
+                        baseColor: Kirigami.Theme.highlightColor
+                        opacity: 0.13
+                        alphaMode: PrincipledMaterial.Blend
+                        cullMode: Material.NoCulling
+                    }
+                }
+                Repeater3D {
+                    model: root.boxEdges.length
+                    Model {
+                        required property int index
+                        readonly property var bar: root.boxEdges[index]
+                        source: "#Cube"
+                        position: Qt.vector3d(bar[0], bar[1], bar[2])
+                        scale: Qt.vector3d(bar[3] / 100, bar[4] / 100, bar[5] / 100)
+                        materials: PrincipledMaterial {
+                            lighting: PrincipledMaterial.NoLighting
+                            baseColor: Kirigami.Theme.textColor
+                            cullMode: Material.NoCulling
+                        }
+                    }
+                }
+            }
+            PrincipledMaterial {
+                id: solidMaterial
+                baseColor: modelData.coloured ? "white" : Style.modelColour
+                vertexColorsEnabled: modelData.coloured
+                roughness: 0.55
+                metalness: 0
+                cullMode: Material.NoCulling
+            }
+            CustomMaterial {
+                id: wireMaterial
+                property color baseColor: Style.modelColour
+                shadingMode: CustomMaterial.Shaded
+                cullMode: Material.NoCulling
+                fragmentShader: modelData.coloured ? "qrc:/qt/qml/app/kourier/shaders/wirecolor.frag" : "qrc:/qt/qml/app/kourier/shaders/wire.frag"
+            }
+        }
+
+        PerspectiveCamera {
+            position: Qt.vector3d(root.panX, root.panY, root.distance)
+            fieldOfView: root.fov
+            // (Far out, around a printer box, the near plane moves out too: depth precision.)
+            clipNear: Math.max(0.01, root.radius * 0.01, root.distance * 0.002)
+            clipFar: (root.distance + root.radius) * 4
+        }
+        DirectionalLight {
+            eulerRotation.x: -35
+            eulerRotation.y: -30
+            brightness: 1.0
+            // A face turned away from both lights stays readable (the still's floor is ~0.45).
+            ambientColor: Qt.rgba(0.38, 0.38, 0.38, 1)
+        }
+        DirectionalLight {
+            eulerRotation.x: -10
+            eulerRotation.y: 150
+            brightness: 0.35
+        }
+    }
+
+    MouseArea {
+        id: mouse
+        objectName: "model3dMouse"
+        anchors.fill: view
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        property point last
+        onPressed: event => {
+            mouse.last = Qt.point(event.x, event.y);
+        }
+        onPositionChanged: event => {
+            const dx = event.x - mouse.last.x;
+            const dy = event.y - mouse.last.y;
+            mouse.last = Qt.point(event.x, event.y);
+            if (event.buttons & Qt.LeftButton) {
+                root.rotate(dx, dy);
+            } else if (event.buttons & (Qt.RightButton | Qt.MiddleButton)) {
+                root.pan(dx, dy, mouse.height);
+            }
+        }
+        onWheel: wheel => {
+            root.zoom(wheel.angleDelta.y, (wheel.x / mouse.width) * 2 - 1, 1 - (wheel.y / mouse.height) * 2, mouse.width / Math.max(1, mouse.height));
+        }
+        onDoubleClicked: root.fit()
+    }
+
+    Spinner {
+        anchors.centerIn: parent
+        running: !modelData.ready && !modelData.failed && !root.openFailed
+    }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.gridUnit * 8
+        visible: modelData.failed || root.openFailed
+        icon.name: "image-missing"
+        text: L10n.i18nc("@info:placeholder", "The model could not be opened")
+    }
+
+    Model3dHeader {
+        id: header
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        name: root.name
+        attachment: root.attachment
+        saveOffered: root.saveOffered
+        threeD: true
+        fullWindow: root.fullWindow
+        sizeText: modelData.ready ? L10n.i18nc("@info size of a 3D model in millimetres: width, depth, height", "%1 × %2 × %3 mm", Number(modelData.boxX.toFixed(modelData.boxX < 10 ? 1 : 0)), Number(modelData.boxY.toFixed(modelData.boxY < 10 ? 1 : 0)), Number(modelData.boxZ.toFixed(modelData.boxZ < 10 ? 1 : 0))) : ""
+        detailText: modelData.ready ? L10n.i18ncp("@info:tooltip, %1 the number of triangles", "%1 triangle", "%1 triangles", modelData.triangles) : ""
+        onViewSelected: which => root.showView(which)
+        onSaveRequested: root.save()
+        onFullWindowRequested: root.fullWindowRequested()
+        onCloseRequested: root.close()
+    }
+
+    // Open and finish: the keyboard is the viewer's and the model is asked for; the lists and the core's mesh go with
+    // the viewer.
+    onOpenedChanged: {
+        if (!root.opened) {
+            modelData.clear();
+            return;
+        }
+        root.grab();
         root.fit();
         if (!App.openModel(root.attachment)) {
             root.openFailed = true;
         }
     }
-    // The lists and the core's mesh go with the viewer.
-    onClosed: modelData.clear()
 }

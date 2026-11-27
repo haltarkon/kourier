@@ -81,11 +81,23 @@ name = "core_ui"
 harness = false
 
 [[test]]
-name = "split_ui"
+name = "layout_ui"
 harness = false
 
 [[test]]
-name = "split_win_ui"
+name = "layout_win_ui"
+harness = false
+
+[[test]]
+name = "tabs_win_ui"
+harness = false
+
+[[test]]
+name = "side_win_ui"
+harness = false
+
+[[test]]
+name = "drag_win_ui"
 harness = false
 
 [[test]]
@@ -244,4 +256,8 @@ harness = false
 
 [[test]]
 name = "kde"
+harness = false
+
+[[test]]
+name = "layout_models"
 harness = false

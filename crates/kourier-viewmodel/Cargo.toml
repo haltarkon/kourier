@@ -12,6 +12,7 @@ kourier-model.workspace = true
 kourier-core.workspace = true
 thiserror.workspace = true
 rand.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # The export's pseudonyms: a keyed hash, so two known members do not give the salt away.
 sha2.workspace = true
@@ -22,3 +23,5 @@ unicode-segmentation = "1"
 
 [dev-dependencies]
 proptest.workspace = true
+# The oracle of `markdown::tests`: the program itself has no parser (the writer's rules W1-W7).
+pulldown-cmark = { version = "0.13", default-features = false }

@@ -181,6 +181,157 @@ pub(crate) fn with_orientation(stripped: Vec<u8>, o: u16) -> Vec<u8> {
     out
 }
 
+/// The chunks of an animated PNG that stay (critic L6): the image's own, its colour description and
+/// the animation's. Everything else, `tEXt`, `iTXt`, `zTXt`, `tIME`, `eXIf`, `caBX`, an unknown
+/// ancillary chunk, goes: the still path of [`strip_png`] drops by a deny-list, this one keeps by
+/// an allow-list, since an animation cannot be re-encoded and nothing else would catch a new kind of
+/// metadata chunk.
+const APNG_KEEP: [&[u8; 4]; 14] = [
+    b"IHDR", b"PLTE", b"tRNS", b"acTL", b"fcTL", b"IDAT", b"fdAT", b"IEND", b"gAMA", b"cHRM",
+    b"sRGB", b"iCCP", b"sBIT", b"pHYs",
+];
+
+/// The chunks of an animated WebP that stay: the canvas, the colour profile, the animation, its
+/// frames and a still image's own chunks.
+const WEBP_KEEP: [&[u8; 4]; 7] = [
+    b"VP8X", b"ICCP", b"ANIM", b"ANMF", b"ALPH", b"VP8 ", b"VP8L",
+];
+
+/// `VP8X` flags: EXIF metadata and XMP metadata are present.
+const WEBP_METADATA_FLAGS: u8 = 0x08 | 0x04;
+
+/// Whether `bytes` is an animated WebP (a `VP8X` first chunk with the animation flag) or an animated
+/// PNG (an `acTL` chunk before the first `IDAT`). Reads only the chunk headers up to there.
+pub fn is_animated(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&PNG_SIG) {
+        let mut pos = PNG_SIG.len();
+        while let (Some(len), Some(kind)) = (bytes.get(pos..pos + 4), bytes.get(pos + 4..pos + 8)) {
+            match kind {
+                b"acTL" => return true,
+                b"IDAT" | b"IEND" => return false,
+                _ => {}
+            }
+            let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+            match pos.checked_add(12).and_then(|p| p.checked_add(len)) {
+                Some(next) => pos = next,
+                None => return false,
+            }
+        }
+        return false;
+    }
+    bytes.get(..4) == Some(b"RIFF")
+        && bytes.get(8..16) == Some(b"WEBPVP8X")
+        && bytes.get(20).is_some_and(|flags| flags & 0x02 != 0)
+}
+
+/// An animated WebP or PNG without its metadata and with its frames as they were (the compressed
+/// data is never touched): see [`is_animated`]. Animated WebP: only the chunks of [`WEBP_KEEP`]
+/// stay, the `VP8X` flags for EXIF and XMP are cleared, the RIFF size is written again and what
+/// follows the RIFF is dropped. Animated PNG: only the chunks of [`APNG_KEEP`] stay, and an
+/// EXIF orientation other than "normal" is written back as the only metadata, as for a still (F11).
+/// Not animated, or not a well-formed container: [`MediaError::Unsupported`] or a decode error.
+pub(crate) fn strip_animated(bytes: &[u8]) -> Result<Stripped, MediaError> {
+    if !is_animated(bytes) {
+        return Err(MediaError::Unsupported);
+    }
+    if bytes.starts_with(&PNG_SIG) {
+        let turned = exif_blob(bytes)
+            .and_then(tiff::orientation)
+            .filter(|o| (2..=8).contains(o));
+        let out = strip_png_by(bytes, |kind| APNG_KEEP.contains(&kind))?;
+        let out = match turned {
+            Some(o) => with_orientation(out, o),
+            None => out,
+        };
+        return Ok(Stripped {
+            bytes: out,
+            mime: "image/png",
+            reencoded: false,
+        });
+    }
+    // RIFF: its size, then "WEBP", then chunks; a size past the file is what is there.
+    let riff = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let end = riff.saturating_add(8).min(bytes.len());
+    let mut out = bytes[..12].to_vec();
+    let mut pos = 12;
+    while pos + 8 <= end {
+        let kind = &bytes[pos..pos + 4];
+        let n = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let data_end = (pos + 8)
+            .checked_add(n)
+            .filter(|e| *e <= end)
+            .ok_or_else(|| malformed("WebP chunk"))?;
+        // A chunk of odd size is followed by one pad byte (not part of its size).
+        let next = (data_end + (n & 1)).min(end);
+        if kind == b"ANMF" {
+            // The frame's own sub-chunks are walked: only the image data stays (LOW-3).
+            let frame = anmf_frame(&bytes[pos + 8..data_end])?;
+            out.extend_from_slice(b"ANMF");
+            out.extend_from_slice(
+                &u32::try_from(frame.len())
+                    .map_err(|_| malformed("WebP"))?
+                    .to_le_bytes(),
+            );
+            out.extend_from_slice(&frame);
+            if frame.len() & 1 == 1 {
+                out.push(0);
+            }
+        } else if WEBP_KEEP.iter().any(|keep| keep[..] == *kind) {
+            let at = out.len();
+            out.extend_from_slice(&bytes[pos..next]);
+            if kind == b"VP8X" && n >= 1 {
+                out[at + 8] &= !WEBP_METADATA_FLAGS;
+            }
+            if n & 1 == 1 && next == data_end {
+                out.push(0);
+            }
+        }
+        pos = next;
+    }
+    let size = u32::try_from(out.len() - 8).map_err(|_| malformed("WebP"))?;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    Ok(Stripped {
+        bytes: out,
+        mime: "image/webp",
+        reencoded: false,
+    })
+}
+
+/// The sub-chunks of an `ANMF` payload that stay: its 16-byte frame header, then only `ALPH`, `VP8 `
+/// and `VP8L` (the spec lets unknown chunks follow the image data, and an `EXIF` or `XMP ` there
+/// would stay otherwise). A sub-chunk that runs past the frame is a malformed file.
+fn anmf_frame(payload: &[u8]) -> Result<Vec<u8>, MediaError> {
+    let mut out = payload
+        .get(..16)
+        .ok_or_else(|| malformed("WebP frame"))?
+        .to_vec();
+    let mut pos = 16;
+    while pos < payload.len() {
+        let head = payload
+            .get(pos..pos + 8)
+            .ok_or_else(|| malformed("WebP frame chunk"))?;
+        let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let data_end = (pos + 8)
+            .checked_add(n)
+            .filter(|e| *e <= payload.len())
+            .ok_or_else(|| malformed("WebP frame chunk"))?;
+        let next = (data_end + (n & 1)).min(payload.len());
+        if matches!(&head[..4], b"ALPH" | b"VP8 " | b"VP8L") {
+            out.extend_from_slice(&payload[pos..data_end]);
+            if n & 1 == 1 {
+                out.push(0);
+            }
+        }
+        pos = next;
+    }
+    Ok(out)
+}
+
 fn malformed(what: &str) -> MediaError {
     MediaError::Decode(format!("malformed {what}"))
 }
@@ -273,6 +424,16 @@ fn entropy_end(bytes: &[u8], mut pos: usize) -> usize {
 }
 
 fn strip_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
+    strip_png_by(bytes, |kind| {
+        !matches!(
+            kind,
+            b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME" | b"caBX"
+        )
+    })
+}
+
+/// The chunks of a PNG for which `keep` says so, up to IEND.
+fn strip_png_by(bytes: &[u8], keep: impl Fn(&[u8; 4]) -> bool) -> Result<Vec<u8>, MediaError> {
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&PNG_SIG);
     let mut pos = PNG_SIG.len();
@@ -288,11 +449,8 @@ fn strip_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
             .ok_or_else(|| malformed("PNG chunk"))?;
         let chunk = bytes.get(pos..end).ok_or_else(|| malformed("PNG chunk"))?;
         let kind = &chunk[4..8];
-        let drop = matches!(
-            kind,
-            b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME" | b"caBX"
-        );
-        if !drop {
+        let kind: &[u8; 4] = kind.try_into().map_err(|_| malformed("PNG chunk"))?;
+        if keep(kind) {
             out.extend_from_slice(chunk);
         }
         pos = end;

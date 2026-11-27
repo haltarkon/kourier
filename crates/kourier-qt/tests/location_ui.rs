@@ -5,6 +5,8 @@
 //! - The first question (a video with a text file) answered by keys only, Tab from the tick
 //!   box and Space on "Send with Location": all goes, the focus is back in the text area (UR7).
 //! - A phone JPEG to the Signal-like chat does not ask (Signal cleans its pictures).
+//! - A located clip the movie cleaner takes (M1) has no note and goes unasked; an MKV (nothing found) goes
+//!   unasked and its row says "May still hold its location and device data", for the eye and the screen reader.
 //! - A video with a text file: Send (Return in the text) asks. The dialog says his sentence,
 //!   the focus is on the tick box (other files would still go) and Space there ticks it and
 //!   answers nothing (F2; Return answers nothing anywhere in this dialog, U6); the body is every control's `Accessible.description` (F15); the key filter
@@ -72,6 +74,8 @@ MainWindow {
     readonly property var question: App.composer.locationQuestion
 
     readonly property string located: "Location and device data stay in this file"
+    readonly property string videoOriginalTip: "Send as original file: unchanged, with any location and device data it holds, shown as a file and not in an album"
+    readonly property string mayHold: "May still hold its location and device data"
     readonly property string willNot: "Will not be sent: it holds where it was taken (Settings: Files with location data)"
     readonly property string notSent: "Not sent: it holds where it was taken (Settings: Files with location data)"
     readonly property string heldAsk: "Not sent: it holds where it was taken. Send asks again."
@@ -133,6 +137,7 @@ MainWindow {
             required property string name
             required property string reason
             required property string note
+            required property bool located
         }
     }
 
@@ -247,6 +252,44 @@ MainWindow {
         case "phoneSent":
             if (App.composer.locationAsking || win.dialog !== null) return win.fail("the phone photo was asked about");
             if (App.composer.attachmentCount !== 0) return win.later("the phone photo goes");
+            if (win.askedTimes !== 0) return win.fail("asked: " + win.askedTimes);
+            // ---- a located clip the cleaner takes (M1): no note, no question, whatever Settings say ----
+            App.composer.addFiles([CLIPFILE]);
+            win.next("clipLooked");
+            return;
+        case "clipLooked":
+            if (!win.settled(1, 1)) return win.later("the clip is looked at");
+            if (win.row(0).note !== "" || win.row(0).reason !== "") return win.fail("the clip's row: " + win.row(0).note + win.row(0).reason);
+            win.pressSend("a clip");
+            win.next("clipSent");
+            return;
+        case "clipSent":
+            if (App.composer.locationAsking || win.dialog !== null) return win.fail("the clip was asked about");
+            if (App.composer.attachmentCount !== 0) return win.later("the clip goes");
+            if (win.askedTimes !== 0) return win.fail("asked: " + win.askedTimes);
+            // ---- an MKV: nothing found, so it goes unasked, but its row says it may still hold the data (M1 Q2 a) ----
+            App.composer.addFiles([MKVFILE]);
+            win.next("mkvLooked");
+            return;
+        case "mkvLooked": {
+            if (!win.settled(1, 1)) return win.later("the MKV is looked at");
+            if (win.row(0).note !== win.mayHold || win.row(0).reason !== "") return win.fail("the MKV's row: " + win.row(0).note + " / " + win.row(0).reason);
+            if (!win.row(0).located) return win.fail("the MKV's row does not wrap its second line");
+            // The screen reader hears the note: the strip's row item names the file and describes it.
+            const strip = win.find(win.composerItem, i => i.Accessible !== undefined && i.Accessible.name === "movie.mkv");
+            if (strip === null) return win.fail("no accessible row for the MKV");
+            if (strip.Accessible.description.indexOf(win.mayHold) < 0) return win.fail("the screen reader's row text: " + strip.Accessible.description);
+            // The way to keep a video's data says so (M1): the tooltip of the original-file button on a video.
+            const original = win.find(win.composerItem, i => i.objectName === "originalButton");
+            if (original === null) return win.fail("no original-file button on the video's row");
+            if (original.QQC2.ToolTip.text !== win.videoOriginalTip) return win.fail("the video's original-file tooltip: " + original.QQC2.ToolTip.text);
+            win.pressSend("an mkv");
+            win.next("mkvSent");
+            return;
+        }
+        case "mkvSent":
+            if (App.composer.locationAsking || win.dialog !== null) return win.fail("the MKV was asked about");
+            if (App.composer.attachmentCount !== 0) return win.later("the MKV goes");
             if (win.askedTimes !== 0) return win.fail("asked: " + win.askedTimes);
             // ---- a video and a text file ----
             App.composer.addFiles([MP4, TXT]);
@@ -761,6 +804,13 @@ impl Files {
         write("phone.jpg", &sample_located(SampleLocated::Jpeg));
         write("trip.mp4", &sample_located(SampleLocated::Mp4));
         write("tour.mov", &sample_located(SampleLocated::Mov));
+        write("clip.mp4", &sample_located(SampleLocated::Clip));
+        // An EBML header whose DocType is `matroska`, then a Segment of nothing: the core sniffs an MKV.
+        let mut mkv = vec![0x1a, 0x45, 0xdf, 0xa3, 0x8b, 0x42, 0x82, 0x88];
+        mkv.extend_from_slice(b"matroska");
+        mkv.extend_from_slice(&[0x18, 0x53, 0x80, 0x67]);
+        mkv.extend_from_slice(&[7u8; 2000]);
+        write("movie.mkv", &mkv);
         write("notes.txt", b"Day 1: the ridge.\n");
         Self { dir }
     }
@@ -801,6 +851,8 @@ fn main() {
     let files = Files::make();
     let script = SCRIPT
         .replace("PHONE", &files.url("phone.jpg"))
+        .replace("CLIPFILE", &files.url("clip.mp4"))
+        .replace("MKVFILE", &files.url("movie.mkv"))
         .replace("MP4", &files.url("trip.mp4"))
         .replace("MOV", &files.url("tour.mov"))
         .replace("TXT", &files.url("notes.txt"))
@@ -837,6 +889,8 @@ fn main() {
         ("keys", vec!["trip.mp4"]),
         ("", vec!["notes.txt"]),
         ("a phone photo", vec!["phone.jpg"]),
+        ("a clip", vec!["clip.mp4"]),
+        ("an mkv", vec!["movie.mkv"]),
         ("second text", vec!["notes.txt"]),
         ("", vec!["tour.mov"]),
         ("always", vec!["trip.mp4"]),

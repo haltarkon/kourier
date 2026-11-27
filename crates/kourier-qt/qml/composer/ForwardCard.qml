@@ -48,7 +48,7 @@ RowLayout {
         color: Kirigami.Theme.highlightColor
     }
     Kirigami.Icon {
-        source: "mail-forward"
+        source: Icons.forward
         implicitWidth: Kirigami.Units.iconSizes.smallMedium
         implicitHeight: Kirigami.Units.iconSizes.smallMedium
         color: root.accent

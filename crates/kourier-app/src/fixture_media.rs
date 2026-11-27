@@ -49,6 +49,7 @@ pub(crate) fn with_arrivals(
     mut script: Script,
     arrivals: crate::app::Arrivals,
     now: i64,
+    unread: bool,
 ) -> Script {
     let Ok(key) = kourier_fake::fixture::showcase_timer() else {
         return script;
@@ -58,7 +59,7 @@ pub(crate) fn with_arrivals(
     };
     let message = |local: String, at: i64, text: String| {
         let mut message = kourier_fake::scripts::remote(&key, peer, &local, at, &text);
-        message.read = true;
+        message.read = !unread;
         message.expiry = arrivals.lifetime.map(|timer| kourier_model::Expiry {
             kind: kourier_model::DisappearKind::AfterRead,
             timer,

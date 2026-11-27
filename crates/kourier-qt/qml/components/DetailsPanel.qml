@@ -21,11 +21,17 @@ import app.kourier
 // area, so a click or the wheel over a part with nothing in it never reaches the chat under a
 // panel that covers it), the close button (it closes the whole panel at any level) and the
 // keys: Escape and Back go ONE level back (a search text in the members' field has the first
-// Escape), at the bottom level they close the panel. The ChatPage places this item, beside the
-// timeline or over the chat. Every text from the network is plain text.
+// Escape), at the bottom level they show the origin chat's tab (`backAtBottom`). Since L7b this item is the window's
+// details tab: `MainWindow.placeDetails()` puts it into the group that shows the tab, and it fills that group. Every
+// text from the network is plain text.
 FocusScope {
     id: root
     required property TimelineModel chatModel
+
+    // The View colours the page had inside the chat page: the group's host it is placed in since L7b inherits the
+    // window's set (a grey page).
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
 
     readonly property var person: App.person
     readonly property var group: App.group
@@ -38,7 +44,10 @@ FocusScope {
     // The page of the groups in common shows instead of the person's (after "Show All"): the
     // person level's state, said here for the tests that ask the panel.
     property alias allGroups: personPage.allGroups
-    // The panel sits beside the timeline (a line on its leading edge), or covers the chat.
+    // The chat the details tab was opened from (0: none): the page's "Message" button leaves it out, and a group in
+    // common that is this chat goes back to it.
+    property real originChat: 0
+    // The panel stands beside a timeline (a line on its leading edge): never since L7b, the page fills its group.
     property bool beside: false
     // The person whose safety-number level opens as soon as her page has come (the message menu's entry of a paused
     // send, BQ-3: the page was asked for in the same moment, so it is not there yet); "" for none. Only that person's
@@ -69,7 +78,10 @@ FocusScope {
         return Style.unmarked((level === "person" ? personName : groupName) ?? "");
     }
 
+    // The X: the details tab closes.
     signal closeRequested
+    // Back or Escape at the bottom level: the origin chat's tab is shown (the tab closes when it is a preview).
+    signal backAtBottom
     // A chat the panel offers (a group in common, Message) is to be opened.
     signal chatRequested(real id)
     // "Custom Time…" of the timer of `conversation` was chosen.
@@ -256,11 +268,11 @@ FocusScope {
     // A chat of the panel's pages was chosen. The group the panel was opened from is already
     // open: that goes back to its page instead of doing nothing.
     function openChat(id: real): void {
-        if (id === root.chatModel.conversationId) {
-            // Nothing lies below the page (it was opened from the timeline of this very chat): the
-            // chat asked for is the one behind the panel, so the panel closes.
+        if (id === root.originChat) {
+            // Nothing lies below the page (it was opened from this very chat): the chat asked for is
+            // the origin, so its tab is shown (Back at the bottom level).
             if (root.levels.length <= 1) {
-                root.closeRequested();
+                root.backAtBottom();
                 return;
             }
             while (root.levels.length > 1) {
@@ -313,7 +325,7 @@ FocusScope {
 
     Keys.onEscapePressed: event => {
         if (!root.back()) {
-            root.closeRequested();
+            root.backAtBottom();
         }
         event.accepted = true;
     }
@@ -340,6 +352,7 @@ FocusScope {
     PersonPage {
         id: personPage
         chatModel: root.chatModel
+        originChat: root.originChat
         anchors.fill: parent
         visible: root.level === "person"
         beside: root.beside

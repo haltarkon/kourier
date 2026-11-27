@@ -1552,8 +1552,8 @@ fn mark_read_when_visible_and_focused() {
         UiCommand::SetPresence {
             focused: true,
             visible: Some(ConversationId(1)),
-            beside: None,
-        }
+            shown,
+        } if shown.is_empty()
     )));
     src.set_presence(true, true);
     settle(&mut src, &sent, &store);

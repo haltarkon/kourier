@@ -184,9 +184,103 @@ fn correct_extension(parts: Parts, sniffed: Option<&str>) -> Parts {
     }
 }
 
+/// What the Markdown file of one message is called (M2b).
+#[derive(Clone, Copy, Debug)]
+pub struct MarkdownFacts<'a> {
+    /// The chat's name as the chat shows it.
+    pub chat: &'a str,
+    /// The chat is a `Direct` one: the other person's name is the chat's, so the file is
+    /// `<sender> <date> <time>.md` and does not say the chat twice.
+    pub direct: bool,
+    /// Who wrote the message as the chat shows the name (an own message: the account's profile
+    /// name). Empty: the row has no author name and is not ours (a channel post).
+    pub sender: &'a str,
+    /// When the message was sent (ms since the Unix epoch).
+    pub sent_at_ms: i64,
+}
+
+/// The separator between the chat and the sender in a group's file name.
+const CHAT_SENDER: &str = " - ";
+
+/// The ellipsis of a part that was cut.
+const ELLIPSIS: &str = "\u{2026}";
+
+/// One part of a Markdown name (a chat's or a sender's): `~` mark dropped, the cleaner's rules.
+fn name_part(raw: &str) -> String {
+    lead(scrub(unmarked_name(raw)))
+}
+
+/// `part` in at most `room` bytes: whole when it fits, else cut at a grapheme boundary and ending in
+/// the ellipsis (counted in the room). A part that comes to nothing is `fallback`, the word the chat
+/// itself uses for one with no name ([`chat_word`], [`person_word`]; L9: never "Attachment" in the name
+/// of a text).
+fn fit_part(part: &str, room: usize, fallback: fn() -> String) -> String {
+    let fitted = if part.len() <= room {
+        part.to_owned()
+    } else {
+        let mut shorter = cut(part, room.saturating_sub(ELLIPSIS.len()));
+        shorter.push_str(ELLIPSIS);
+        shorter
+    };
+    if fitted.is_empty() || fitted == ELLIPSIS {
+        cut(&fallback(), room)
+    } else {
+        fitted
+    }
+}
+
+/// A chat with no name, as the export's titles call it.
+fn chat_word() -> String {
+    trc("@title:window the title of an exported direct chat", "Chat").into_owned()
+}
+
+/// A person with no name, as the timeline calls them.
+fn person_word() -> String {
+    trc("@item:intext a person without a name", "Unknown").into_owned()
+}
+
+/// The name file of one message is offered under: `<sender> <date> <time>.md`, and in any chat but
+/// a `Direct` one `<chat> - <sender> <date> <time>.md`; a row with no author name that is not ours
+/// is `<chat> <date> <time>.md`. The whole name is at most [`MAX_NAME_BYTES`] bytes: the date, the
+/// time and `.md` are never cut, and the chat and the sender each take at most half of the rest.
+/// The time is local with seconds, dots between (a `:` is forbidden on FAT and SMB).
+pub fn markdown_name(facts: &MarkdownFacts<'_>, calendar: &dyn Calendar) -> String {
+    let (date, time) = stamp(facts.sent_at_ms, calendar);
+    let tail = format!(" {date} {time}.md");
+    let rest = MAX_NAME_BYTES.saturating_sub(tail.len());
+    let head = if facts.sender.is_empty() {
+        fit_part(&name_part(facts.chat), rest, chat_word)
+    } else if facts.direct {
+        fit_part(&name_part(facts.sender), rest, person_word)
+    } else {
+        let room = rest.saturating_sub(CHAT_SENDER.len()) / 2;
+        format!(
+            "{}{CHAT_SENDER}{}",
+            fit_part(&name_part(facts.chat), room, chat_word),
+            fit_part(&name_part(facts.sender), room, person_word)
+        )
+    };
+    clean_name(&format!("{head}{tail}"))
+}
+
+/// The name of the file a selection is saved under (the selection bar's button): `<chat> <date>
+/// <time>.md` with the time of the OLDEST selected message. For a `Direct` chat the chat's shown
+/// name.
+pub fn selection_markdown_name(chat: &str, oldest_ms: i64, calendar: &dyn Calendar) -> String {
+    markdown_name(
+        &MarkdownFacts {
+            chat,
+            direct: true,
+            sender: "",
+            sent_at_ms: oldest_ms,
+        },
+        calendar,
+    )
+}
+
 /// `name` as it can be written into a folder: the rules of the module, the extension kept
 /// whole. Use it for a name that has no other source of the date, the sender or the content
-/// (the Markdown file of M2b assembles its own parts and cleans each).
+/// (the Markdown file of M2b, [`markdown_name`], cleans each of its parts and then the whole).
 pub fn clean_name(raw: &str) -> String {
     let mut name = assemble(&split_clean(raw));
     // A cut can make the tail of a name an extension (the space that kept it from being one went
@@ -803,6 +897,121 @@ mod tests {
             suggested_name(&facts(&huge, Some("image/jpeg")), &UTC),
             "2026-10-13 18.30.05.jpg"
         );
+    }
+
+    fn md<'a>(chat: &'a str, direct: bool, sender: &'a str) -> MarkdownFacts<'a> {
+        MarkdownFacts {
+            chat,
+            direct,
+            sender,
+            sent_at_ms: at(18, 30, 5),
+        }
+    }
+
+    /// M2b: the one-message pattern and the selection's.
+    #[test]
+    fn markdown_names() {
+        let name = |f: MarkdownFacts<'_>| markdown_name(&f, &UTC);
+        // 1:1, a group, a channel post (no author name), an own message (the profile name).
+        assert_eq!(name(md("Ari", true, "Ari")), "Ari 2026-10-13 18.30.05.md");
+        assert_eq!(
+            name(md("Flight Club", false, "Ari")),
+            "Flight Club - Ari 2026-10-13 18.30.05.md"
+        );
+        assert_eq!(name(md("News", false, "")), "News 2026-10-13 18.30.05.md");
+        assert_eq!(name(md("Ari", true, "Me")), "Me 2026-10-13 18.30.05.md");
+        // Note to Self: the profile name alone, as in a 1:1.
+        assert_eq!(
+            name(md("Note to Self", true, "Me")),
+            "Me 2026-10-13 18.30.05.md"
+        );
+        // A push name's mark is dropped, a shell trap does not stay.
+        assert_eq!(name(md("Ann", true, "~Ann")), "Ann 2026-10-13 18.30.05.md");
+        assert_eq!(name(md("x", true, "~~Ann")), "_Ann 2026-10-13 18.30.05.md");
+        assert_eq!(
+            name(md("~Club", false, "~Ann")),
+            "Club - Ann 2026-10-13 18.30.05.md"
+        );
+        // A path, a leading dot and dash, an empty name.
+        let hostile = name(md("../../x", false, "-rf"));
+        assert!(
+            !hostile.contains('/') && !hostile.starts_with(['.', '-']),
+            "{hostile}"
+        );
+        assert_eq!(hostile, "_.._x - _rf 2026-10-13 18.30.05.md");
+        assert_eq!(
+            name(md(".hidden", true, ".hidden")),
+            "hidden 2026-10-13 18.30.05.md"
+        );
+        assert_eq!(
+            name(md("", false, "Ari")),
+            "Chat - Ari 2026-10-13 18.30.05.md"
+        );
+        assert_eq!(name(md("", true, "")), "Chat 2026-10-13 18.30.05.md");
+        assert_eq!(
+            name(md("Club", false, "...")),
+            "Club - Unknown 2026-10-13 18.30.05.md"
+        );
+        // 140 BYTES: a 300-letter chat name and a long sender; the date, the time and `.md` whole,
+        // each part at most half of the rest, a cut ends in the ellipsis.
+        let long = "\u{44F}".repeat(300);
+        let both = name(md(&long, false, &long));
+        assert!(both.len() <= MAX_NAME_BYTES, "{}", both.len());
+        assert!(both.ends_with(" 2026-10-13 18.30.05.md"), "{both}");
+        let (chat, sender) = both
+            .strip_suffix(" 2026-10-13 18.30.05.md")
+            .and_then(|h| h.split_once(" - "))
+            .expect("two parts");
+        let rest = MAX_NAME_BYTES - " 2026-10-13 18.30.05.md".len() - 3;
+        assert!(chat.len() <= rest / 2 && sender.len() <= rest / 2);
+        assert!(chat.ends_with('\u{2026}') && sender.ends_with('\u{2026}'));
+        let alone = name(md(&long, true, ""));
+        assert!(
+            alone.len() <= MAX_NAME_BYTES && alone.contains('\u{2026}'),
+            "{}",
+            alone.len()
+        );
+        // The budget is in bytes, not characters: 117 ASCII letters fit whole, 118 are cut.
+        let fits = "a".repeat(MAX_NAME_BYTES - " 2026-10-13 18.30.05.md".len());
+        assert_eq!(
+            name(md(&fits, true, "")),
+            format!("{fits} 2026-10-13 18.30.05.md")
+        );
+        let over = format!("{fits}a");
+        assert!(name(md(&over, true, "")).contains('\u{2026}'));
+        // Bytes, not characters: 80 Cyrillic letters are 160 bytes, over the room of one part.
+        let wide = name(md(&"\u{44F}".repeat(80), true, ""));
+        assert!(
+            wide.len() <= MAX_NAME_BYTES && wide.contains('\u{2026}'),
+            "{}",
+            wide.len()
+        );
+        // A cut is at a grapheme: a letter and its accent stay together.
+        let accented = format!("x{}", "e\u{301}".repeat(200));
+        let cut_accented = name(md(&accented, true, ""));
+        let stem = cut_accented
+            .strip_suffix(" 2026-10-13 18.30.05.md")
+            .and_then(|s| s.strip_suffix('\u{2026}'))
+            .expect("cut");
+        assert!(
+            stem.graphemes(true).skip(1).all(|g| g == "e\u{301}"),
+            "{stem:?}"
+        );
+        // The cleaned name cleans to itself.
+        for n in [&both, &alone, &hostile] {
+            assert_eq!(&clean_name(n), n);
+        }
+        // The selection: the chat and the time of the OLDEST selected message.
+        assert_eq!(
+            selection_markdown_name("Flight Club", at(18, 30, 5), &UTC),
+            "Flight Club 2026-10-13 18.30.05.md"
+        );
+        assert_eq!(
+            selection_markdown_name("", at(1, 2, 3), &UTC),
+            "Chat 2026-10-13 01.02.03.md"
+        );
+        let cut_chat = selection_markdown_name(&long, at(18, 30, 5), &UTC);
+        assert!(cut_chat.len() <= MAX_NAME_BYTES && cut_chat.ends_with(" 2026-10-13 18.30.05.md"));
     }
 
     #[test]

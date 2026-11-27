@@ -180,6 +180,9 @@ pub struct FixtureOptions {
     /// timer chat keeps writing after the start (a chat that receives while it is read).
     /// `None`: nothing arrives.
     pub arrivals: Option<Arrivals>,
+    /// The arrivals stay UNREAD where nobody reads them (the tab's unread count of the layout
+    /// tests); `false`: each is read where it arrives, as before.
+    pub arrivals_unread: bool,
     /// With the showcase chats: the missed call of the chat with calls is unread
     /// (`--page=calls`; in every other run it is read, so no other picture counts it).
     pub calls_unread: bool,
@@ -520,6 +523,7 @@ impl Default for FixtureOptions {
             state: FixtureState::Online,
             expiring: None,
             arrivals: None,
+            arrivals_unread: false,
             calls_unread: false,
             note_to_self: false,
             person_groups: 0,
@@ -669,6 +673,9 @@ pub struct FixtureInfo {
     pub now_ms: i64,
     /// The conversation `--page=chat` opens (the first group).
     pub demo_conversation: Option<ConversationId>,
+    /// An ordinary chat of the list that has unread messages (not the demo chat, not muted, not archived): the
+    /// unread tab of `--page=tabs`.
+    pub unread_conversation: Option<ConversationId>,
     /// A conversation with a photo, a file and a voice note (`--page=media`, `viewer`,
     /// `compose`).
     pub media_conversation: Option<ConversationId>,
@@ -3290,7 +3297,7 @@ fn demo_network(f: &FixtureOptions) -> Result<Demo, AppError> {
         {
             script = script.step(kourier_fake::Step::WaitAcked);
             seed_steps = Some(script.steps.len());
-            script = crate::fixture_media::with_arrivals(script, arrivals, now);
+            script = crate::fixture_media::with_arrivals(script, arrivals, now, f.arrivals_unread);
         }
     }
     // The pages of WhatsApp's own states: a ban, the reach-out lock, a history that goes on,
@@ -3668,14 +3675,26 @@ async fn seed_fixture(
     if let Some(extra) = &peers.extra {
         crate::fixture_accounts::seed(core, fake, extra).await?;
     }
+    let demo_conversation = page
+        .rows
+        .iter()
+        .find(|r| r.kind != ConvKind::Direct)
+        .map(|r| r.id);
+    let unread_conversation = page
+        .rows
+        .iter()
+        .find(|r| {
+            r.unread > 0
+                && r.muted_until.is_none()
+                && !r.archived
+                && Some(r.id) != demo_conversation
+        })
+        .map(|r| r.id);
     Ok(FixtureInfo {
         // The same instant the core's fixture clock started at.
         now_ms: now_ms.unwrap_or(newest_sent + FIXTURE_NOW_AFTER_NEWEST_MS),
-        demo_conversation: page
-            .rows
-            .iter()
-            .find(|r| r.kind != ConvKind::Direct)
-            .map(|r| r.id),
+        demo_conversation,
+        unread_conversation,
         media_conversation,
         quotes_conversation: direct(peer_of(kourier_fake::fixture::showcase_quotes())),
         timer_conversation: direct(peer_of(kourier_fake::fixture::showcase_timer())),

@@ -19,6 +19,8 @@ Item {
     // The size line "W × D × H mm" and the triangle count (tooltip), once the model is read.
     property string sizeText: ""
     property string detailText: ""
+    // The viewer stands over the whole window (the button's state).
+    property bool fullWindow: false
 
     // The chosen printer box's row id ("": none), read from the preference; the menu writes it.
     readonly property string boxId: App.settings.modelBox
@@ -65,6 +67,7 @@ Item {
     // A standard view was chosen: front, back, left, right, top, bottom or iso.
     signal viewSelected(string which)
     signal saveRequested
+    signal fullWindowRequested
     signal closeRequested
 
     implicitHeight: bar.implicitHeight + Kirigami.Units.smallSpacing * 2
@@ -360,12 +363,16 @@ Item {
             objectName: "model3dSave"
             visible: root.saveOffered
             focusPolicy: Qt.NoFocus
-            icon.name: "document-save-as"
+            icon.name: Icons.save
             text: L10n.i18nc("@action:button", "Save As…")
             display: QQC2.AbstractButton.IconOnly
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: L10n.i18nc("@info:tooltip", "Save As… (Ctrl+S)")
             onClicked: root.saveRequested()
+        }
+        ViewerFullButton {
+            full: root.fullWindow
+            onClicked: root.fullWindowRequested()
         }
         QQC2.ToolButton {
             objectName: "model3dClose"

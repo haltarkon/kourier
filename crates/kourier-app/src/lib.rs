@@ -54,7 +54,7 @@ pub mod perf;
 pub mod prefs;
 pub mod process;
 pub mod restart;
-pub mod restore;
+pub mod save;
 pub mod show;
 pub mod slicers;
 #[cfg(feature = "telegram")]
@@ -67,8 +67,8 @@ pub mod vault;
 pub use app::{
     App, AppError, AppHandle, Arrivals, EXPIRING_TEXT, FixtureInfo, FixtureNetwork, FixtureOptions,
     FixtureSecondLink, FixtureSends, FixtureState, FixtureTransfer, FixtureUpload, FixtureWhatsApp,
-    Launch, NetworkInfo, RehearsalAct, RehearsalArriveError, RehearsalKind, StartOptions,
-    StorageCounts, TelegramMissing, hostname, networks_line, set_private_umask,
+    HISTORY_TRANSFER_ENV, Launch, NetworkInfo, RehearsalAct, RehearsalArriveError, RehearsalKind,
+    StartOptions, StorageCounts, TelegramMissing, hostname, networks_line, set_private_umask,
 };
 pub use keys::{KeyError, KeyMode, Keyring, PassphraseConfig};
 pub use kourier_core::facade;

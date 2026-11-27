@@ -11,18 +11,11 @@ Kirigami.Page {
     id: page
     required property TimelineModel chatModel
     required property ComposerController composerModel
-    // Which pane this page is (0: the first chat, 1: the one beside it) and whether it is the active one.
-    property int pane: 0
-    property bool active: true
-    // Split view layout (the window sets them, `MainWindow.splitLayout`): both chats stand side by side
-    // (`beside`; the first one has the width `columnWidth` and a divider to drag), or the split shows this chat
-    // alone (`single`: the header offers the other one), and the other chat's name for that button.
-    property bool beside: false
-    property real columnWidth: 0
-    property bool single: false
-    property string otherName: ""
-    // The divider ended a drag: the first column's width.
-    signal dividerReleased(real width)
+    // The group this page belongs to (`App.layout.groups`), the pool slot of its models and whether the
+    // group is the focused one ("focus decides": only that group's chat is read and marked).
+    property int groupId: 0
+    property int slot: 0
+    property bool focused: true
 
     readonly property bool open: page.chatModel.conversationId !== 0
     // The conversation has a disappearing-message timer, or offers one to set.
@@ -31,25 +24,15 @@ Kirigami.Page {
     // The conversation takes timers besides the ones its menu lists.
     readonly property bool timerCustom: page.chatModel.timerCustomMax > 0
 
-    // ---- the details panel (people pages P1; architecture §8.3) ----
-    // The panel is made when it is first opened (a `Loader`), stands on the page's trailing edge
-    // and is either BESIDE the timeline (the timeline keeps at least 20 grid units) or, when
-    // there is no room for that, over the whole chat page. In a narrow window the chat page is
-    // the window, so "over the chat" is "alone". One rule, no change of the page row.
-    property bool panelOpen: false
-    readonly property real panelMinWidth: Kirigami.Units.gridUnit * 16
-    readonly property real panelMaxWidth: Kirigami.Units.gridUnit * 22
-    readonly property real timelineMinWidth: Kirigami.Units.gridUnit * 20
-    readonly property bool panelBeside: page.width - page.panelMinWidth >= page.timelineMinWidth
-    readonly property real panelWidth: page.panelBeside ? Math.min(page.panelMaxWidth, page.width - page.timelineMinWidth) : page.width
-    // The panel hides the chat (the read markers and notifications follow what is on screen).
-    readonly property bool panelCovers: page.panelOpen && !page.panelBeside
-    // The width the panel takes from the timeline, the composer and the drop area, on the
-    // panel's side (the trailing edge: anchors mirror by themselves, the composer's padding and
-    // the Loader's `x` do not).
-    readonly property real panelReserved: page.panelOpen && page.panelBeside ? page.panelWidth : 0
-    // The panel's item, once it was made (tests read it).
-    readonly property DetailsPanel panel: panelLoader.item as DetailsPanel
+    // ---- the details page (people pages P1; architecture §8.3; since L7b a TAB of the layout) ----
+    // A person's or a group's page is the window's ONE details tab (`DetailsTab`, `App.layout.details*`): it stands in the
+    // page area of a group in place of that group's chat. These names stay as thin forwards for the tests and the
+    // fixture pages: `panelOpen` is "the tab is shown and this page is its group's or its origin chat's", `panel` the
+    // window's one `DetailsPanel`.
+    property DetailsTab details: null
+    readonly property bool panelOpen: App.layout.detailsGroup !== 0 && (page.groupId === App.layout.detailsGroup || (App.layout.detailsOrigin !== 0 && page.chatModel.conversationId === App.layout.detailsOrigin))
+    // The window's one panel, once it was made (tests read it; `levels` is empty and it is hidden while no tab shows it).
+    readonly property DetailsPanel panel: page.details?.panel ?? null
     // The header's clickable items (Kirigami makes one for the page's own toolbar and one for the
     // global toolbar): the keyboard returns to the one on screen.
     property var headerItems: []
@@ -83,53 +66,24 @@ Kirigami.Page {
         return null;
     }
 
-    // Opens the panel on the page of the open chat: the group's, or the person's.
+    // Opens the details tab on the page of the open chat: the group's, or the person's.
     function openDetails(): void {
-        if (!page.detailsShown) {
-            return;
+        if (page.detailsShown) {
+            page.details?.open(page, "");
         }
-        const group = page.chatModel.isGroup;
-        if (!(group ? App.showGroupOfChat() : App.showPersonOfChat())) {
-            return;
-        }
-        page.panelOpener = "";
-        panelLoader.active = true;
-        // The panel item is the same for every open: nothing of the last one stays.
-        page.panel?.reset();
-        page.panel?.start(group ? "group" : "person");
-        page.panelOpen = true;
-        page.panel?.forceActiveFocus();
     }
 
-    // What opened the panel while it was closed, where the keyboard goes back when it closes: ""
-    // (the header: the header gets it), "composer" (a click on a sender or a mention in the
-    // timeline), "row" (the message menu of a row: the row keeps the keyboard, its current row
-    // is kept while the page is open).
-    property string panelOpener: ""
-
-    // A sender's name or picture, or a mention, in the timeline: that person's page. With the panel
-    // closed the person is its only level (Back and the X close it); with the panel open the page
-    // STACKS on what it shows (a person already on top is replaced), so Back returns to the group's
-    // page or the members level as they were, search and place kept (`DetailsPanel.pushPerson`).
+    // A sender's name or picture, or a mention, in the timeline: that person's page (the details tab opens beside
+    // this chat's tab; when it already stands beside the chat on screen the page STACKS on what it shows, so Back
+    // returns to the group's page or the members level as they were: `DetailsTab.open`).
     function openSender(user: string): void {
-        if (!page.open || !App.showPersonInChat(user)) {
-            return;
+        if (page.open) {
+            page.details?.open(page, user);
         }
-        panelLoader.active = true;
-        if (page.panelOpen && page.panel) {
-            page.panel.pushPerson();
-            return;
-        }
-        page.panel?.reset();
-        page.panel?.start("person");
-        page.panelOpener = timelineView.messageMenu.visible ? "row" : "composer";
-        timelineView.keepCurrent = page.panelOpener === "row";
-        page.panelOpen = true;
-        page.panel?.forceActiveFocus();
     }
 
-    // The person `user`'s page as a sender's (the stacking rule of `openSender`) with the level of their safety number
-    // on top (P5a: the message menu's entry of a paused send, BQ-3).
+    // The person `user`'s page as a sender's with the level of their safety number on top (P5a: the message menu's entry
+    // of a paused send, BQ-3).
     function openSafety(user: string): void {
         page.openSender(user);
         // (Her page was asked for just now: the level opens when it has come, and only if it is hers.)
@@ -138,31 +92,10 @@ Kirigami.Page {
         }
     }
 
-    // Closes the panel at any level.
+    // Closes the details tab at any level; the keyboard goes back to what opened it when `returnFocus`.
     function closeDetails(returnFocus: bool): void {
-        if (!page.panelOpen) {
-            return;
-        }
-        page.panelOpen = false;
-        page.panel?.reset();
-        App.closePerson();
-        App.closeGroup();
-        // (The gallery slots of the pages and of the level of all media: nothing is asked about
-        // once no page is on screen.)
-        App.closeChatMedia("all");
-        const opener = page.panelOpener;
-        page.panelOpener = "";
-        timelineView.keepCurrent = false;
-        if (returnFocus) {
-            if (opener === "row") {
-                timelineView.rowList.forceActiveFocus();
-            } else if (opener === "composer") {
-                composer.focusInput();
-            } else {
-                page.shownHeader()?.forceActiveFocus();
-            }
-        } else if (opener === "row") {
-            timelineView.rowList.dropCurrent();
+        if (page.panelOpen) {
+            page.details?.close(returnFocus);
         }
     }
 
@@ -186,32 +119,39 @@ Kirigami.Page {
         page.toggleDetails();
     }
 
-    // Back (the toolbar's arrow, Alt+Left) is the panel's while it is open: it goes one level
-    // back (the page of all groups to the person's, a member's page to the group's), and at the
-    // bottom level the panel closes.
-    onBackRequested: event => {
-        if (page.panelOpen) {
-            event.accepted = true;
-            if (!(page.panel?.back() ?? false)) {
-                page.closeDetails(true);
+    // Where the keyboard goes back to when the details tab that this page opened goes: what opened it
+    // ("composer": a click on a sender or a mention, "row": the message menu of a row, else the header's button).
+    function takeFocus(opener: string, message: real): bool {
+        if (opener === "row") {
+            // (The chat was hidden behind the page, its rows made again: the row the menu was about becomes current again.)
+            if (message !== 0 && timelineView.focusMessage(message)) {
+                return true;
             }
+            timelineView.rowList.forceActiveFocus();
+            return message === 0;
+        } else if (opener === "composer") {
+            composer.focusInput();
+        } else {
+            // (The header of a chat that just came back is made a moment later: false until it is there.)
+            const header = page.shownHeader();
+            if (header === null) {
+                return false;
+            }
+            header.forceActiveFocus();
         }
+        return true;
     }
 
-    Connections {
-        target: App
-        function onPersonEnded(): void {
-            page.closeDetails(false);
-        }
-        function onGroupEnded(): void {
-            page.closeDetails(false);
+    // Back (the toolbar's arrow, Alt+Left) is the details page's while it is shown: it goes one level back and
+    // at the bottom level shows the origin chat's tab. True when the page took the Back.
+    function goBack(): bool {
+        return page.panelOpen && (page.details?.goBack() ?? false);
+    }
+    onBackRequested: event => {
+        if (page.goBack()) {
+            event.accepted = true;
         }
     }
-    // Another chat opens (list, notification, quick switch, step keys, a group in common) or
-    // this one is gone: the panel was about the person or the group of the chat it was opened
-    // from.
-    readonly property real openedChat: page.chatModel.conversationId
-    onOpenedChatChanged: page.closeDetails(false)
 
     // The disappearing-message menu, below the header at the page's trailing edge.
     function openTimerMenu(): void {
@@ -284,22 +224,6 @@ Kirigami.Page {
 
     title: page.chatModel.title
     padding: 0
-    // A split with both chats shown: each column has the width the window gives it (the first its share of the
-    // room, a divider to drag; the second the rest: a fill column of Kirigami ignores the list's width and runs
-    // past the window); a chat alone fills.
-    Kirigami.ColumnView.fillWidth: !page.beside
-    Kirigami.ColumnView.preferredWidth: page.beside ? page.columnWidth : 0
-    Kirigami.ColumnView.minimumWidth: page.beside ? Kirigami.Units.gridUnit * 20 : 0
-    // (A maximum is stated too: the list page does, and a column's width is bounded by it.)
-    Kirigami.ColumnView.maximumWidth: page.beside ? Kirigami.Units.gridUnit * 400 : 0
-    Kirigami.ColumnView.interactiveResizeEnabled: page.beside && page.pane === 0
-    Kirigami.ColumnView.onInteractiveResizingChanged: {
-        if (!page.Kirigami.ColumnView.interactiveResizing && page.beside && page.pane === 0) {
-            page.dividerReleased(page.width);
-            // (A drag writes the column's width itself, which ends the binding: the share is the rule again.)
-            page.Kirigami.ColumnView.preferredWidth = Qt.binding(() => page.beside ? page.columnWidth : 0);
-        }
-    }
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
 
@@ -359,38 +283,9 @@ Kirigami.Page {
             anchors.fill: parent
             spacing: Kirigami.Units.largeSpacing
 
-            Avatar {
-                name: page.chatModel.title
-                source: page.chatModel.avatarUrl
-                selfChat: page.chatModel.isSelf
-                implicitWidth: Kirigami.Units.gridUnit * 1.8
-                implicitHeight: Kirigami.Units.gridUnit * 1.8
-            }
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
-                QQC2.Label {
-                    id: headerTitle
-                    // A marked title is a `RichText` label cut by `headerFit` (`Style.markedName`).
-                    readonly property var titleMarks: page.chatModel.titleMarks ?? []
-                    readonly property bool marked: headerTitle.titleMarks.length > 0
-                    text: headerTitle.marked ? Style.markedName(headerFit.elidedText, page.chatModel.title, headerTitle.titleMarks, Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor) : page.chatModel.title
-                    font: Style.styled(Kirigami.Theme.defaultFont, {
-                        "weight": Font.DemiBold
-                    })
-                    elide: Text.ElideRight
-                    textFormat: headerTitle.marked ? Text.RichText : Text.PlainText
-                    Accessible.name: page.chatModel.title
-                    Layout.fillWidth: true
-
-                    TextMetrics {
-                        id: headerFit
-                        font: headerTitle.font
-                        text: headerTitle.marked ? page.chatModel.title : ""
-                        elide: Qt.ElideRight
-                        elideWidth: headerTitle.width
-                    }
-                }
                 RowLayout {
                     spacing: Kirigami.Units.smallSpacing
                     Layout.fillWidth: true
@@ -408,7 +303,7 @@ Kirigami.Page {
                     }
                     Kirigami.Icon {
                         visible: page.chatModel.muted
-                        source: "notifications-disabled"
+                        source: Icons.mute
                         implicitWidth: Kirigami.Units.iconSizes.small
                         implicitHeight: Kirigami.Units.iconSizes.small
                         color: timerLabel.color
@@ -444,20 +339,6 @@ Kirigami.Page {
     }
 
     actions: [
-        // A split that shows one chat only (the window is too narrow for two): the other chat, one press away
-        // (F6 does the same). `go-next-view`: it reads as "the next view", which is what it is.
-        Kirigami.Action {
-            id: otherAction
-
-            objectName: "otherChatAction"
-            icon.name: "go-next-view"
-            text: L10n.i18nc("@action:button", "Show Other Chat")
-            displayHint: Kirigami.DisplayHint.IconOnly | Kirigami.DisplayHint.KeepVisible
-            visible: page.open && App.split && page.single
-            enabled: visible
-            tooltip: L10n.i18nc("@info:tooltip, %1 the other chat's name", "Show %1", Style.plain(page.otherName))
-            onTriggered: App.activatePane(1 - page.pane)
-        },
         Kirigami.Action {
             icon.name: "chronometer"
             text: L10n.i18nc("@action:button", "Disappearing Messages")
@@ -469,23 +350,23 @@ Kirigami.Page {
             tooltip: page.chatModel.timerHeld
             onTriggered: page.openTimerMenu()
         },
-        // Beside another chat (split view): starts the chooser (the window asks which chat). Not shown
-        // while the split is on: the chats are beside each other then.
+        // Beside this chat: starts the chooser (the window asks which chat; the pick opens a new group at
+        // the right of this one). Kept in the toolbar next to Swap and Close (his "Chat header icon").
         Kirigami.Action {
             id: besideAction
 
             objectName: "besideAction"
             icon.name: "view-split-left-right"
-            text: L10n.i18nc("@action:button", "Open Chat Beside")
-            // Kept in the header like Swap and Close below (his "Chat header icon"); it and Swap never show together.
+            text: L10n.i18nc("@action:button", "Open to the Side")
             displayHint: Kirigami.DisplayHint.IconOnly | Kirigami.DisplayHint.KeepVisible
-            visible: page.open && !App.split
+            visible: page.open
             enabled: visible
+            // (The window's keys are F3 and Ctrl+\; an action's own shortcut would be ambiguous with them.)
+            tooltip: L10n.i18nc("@info:tooltip, %1 a keyboard shortcut", "Open to the Side (%1)", "F3")
             onTriggered: page.chooseBesideAsked()
         },
-        // The two chats exchange places (the window does it: drafts and files follow their chats). Swap and Close
-        // keep their place in the header (his buttons): a split chat's header is narrow, and the title would take the
-        // room and put them into the overflow menu; the timer goes there first.
+        // The two groups exchange places (the layout does it; the drafts and files stay with their chats).
+        // Shown while exactly two groups stand.
         Kirigami.Action {
             id: swapAction
 
@@ -493,21 +374,9 @@ Kirigami.Page {
             icon.name: "exchange-positions"
             text: L10n.i18nc("@action:button", "Swap Chats")
             displayHint: Kirigami.DisplayHint.IconOnly | Kirigami.DisplayHint.KeepVisible
-            visible: page.open && App.split
+            visible: page.open && App.layout.groupCount === 2
             enabled: visible
             onTriggered: page.swapChatsAsked()
-        },
-        // Closes this chat, in both states (one chat: the placeholder shows; two: the other stays).
-        Kirigami.Action {
-            id: closeAction
-
-            objectName: "closeAction"
-            icon.name: "view-close"
-            text: L10n.i18nc("@action:button", "Close Chat")
-            displayHint: Kirigami.DisplayHint.IconOnly | Kirigami.DisplayHint.KeepVisible
-            visible: page.open
-            enabled: visible
-            onTriggered: page.closeChatAsked(page.pane)
         },
         // Search in this chat only (G1i): the list's search field takes the keyboard with a chip
         // naming the chat. Not shown (not merely greyed) for a protected chat: it offers no search.
@@ -521,22 +390,12 @@ Kirigami.Page {
             tooltip: L10n.i18nc("@info:tooltip, %1 a keyboard shortcut", "Search in Chat (%1)", "Ctrl+Shift+F")
             onTriggered: page.searchAsked()
         },
-        // Keeps this pane and closes the other one.
-        Kirigami.Action {
-            objectName: "closeSplitAction"
-            icon.name: "view-close"
-            text: L10n.i18nc("@action:inmenu", "Close Split View")
-            displayHint: Kirigami.DisplayHint.AlwaysHide
-            visible: page.open && App.split
-            enabled: visible
-            onTriggered: App.closePane(1 - page.pane)
-        },
         // What the chat offers of the settings the phone shares (A10d), from the core's offer for
         // the open chat: Mark as Unread, Pin, Mute (with its times), Archive. All in the overflow
         // menu. An entry the chat does not offer is not shown; one the sync switch greys says why
         // in its tooltip and in the line below the entries.
         Kirigami.Action {
-            icon.name: "mail-mark-unread"
+            icon.name: Icons.markUnread
             text: L10n.i18nc("@action:inmenu", "Mark as Unread")
             displayHint: Kirigami.DisplayHint.AlwaysHide
             visible: page.open && page.offer.shown === true && page.offer.hasUnread !== true
@@ -560,7 +419,7 @@ Kirigami.Page {
         // on; the greyed flat entry below stands for the off state (a sub-menu's entries do not
         // inherit a parent's `enabled`).
         Kirigami.Action {
-            icon.name: "player-volume-muted"
+            icon.name: Icons.mute
             text: L10n.i18nc("@title:menu", "Mute")
             displayHint: Kirigami.DisplayHint.AlwaysHide
             visible: page.open && page.offer.on === true && page.offer.muteOffered === true && page.offer.muted !== true
@@ -591,7 +450,7 @@ Kirigami.Page {
             }
         },
         Kirigami.Action {
-            icon.name: "player-volume-muted"
+            icon.name: Icons.mute
             text: L10n.i18nc("@action:inmenu", "Mute")
             displayHint: Kirigami.DisplayHint.AlwaysHide
             visible: page.open && page.offer.shown === true && page.offer.on !== true && page.offer.muteOffered === true && page.offer.muted !== true
@@ -627,7 +486,7 @@ Kirigami.Page {
             }
         },
         Kirigami.Action {
-            icon.name: "player-volume"
+            icon.name: Icons.unmute
             text: L10n.i18nc("@action:inmenu", "Unmute")
             displayHint: Kirigami.DisplayHint.AlwaysHide
             visible: page.open && page.offer.shown === true && page.offer.muteOffered === true && page.offer.muted === true
@@ -639,7 +498,7 @@ Kirigami.Page {
             id: archiveAction
 
             readonly property bool archived: page.offer.archived === true
-            icon.name: archiveAction.archived ? "archive-remove" : "archive-insert"
+            icon.name: archiveAction.archived ? Icons.unarchive : Icons.archive
             text: archiveAction.archived ? L10n.i18nc("@action:inmenu", "Unarchive") : L10n.i18nc("@action:inmenu", "Archive")
             displayHint: Kirigami.DisplayHint.AlwaysHide
             visible: page.open && page.offer.shown === true
@@ -676,6 +535,21 @@ Kirigami.Page {
                     color: Style.secondary(Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
                 }
             }
+        },
+        // Closes the group's active tab: this chat (the group goes with its last tab, the last group shows the
+        // placeholder). Each tab has its own close button, so the toolbar shows no second one: the entry stands
+        // last above the separator before the destructive ones.
+        Kirigami.Action {
+            id: closeAction
+
+            objectName: "closeAction"
+            icon.name: "view-close"
+            text: L10n.i18nc("@action:button", "Close Chat")
+            displayHint: Kirigami.DisplayHint.AlwaysHide
+            visible: page.open
+            enabled: visible
+            tooltip: L10n.i18nc("@info:tooltip, %1 a keyboard shortcut", "Close Chat (%1)", "Ctrl+W")
+            onTriggered: page.closeChatAsked()
         },
         Kirigami.Action {
             displayHint: Kirigami.DisplayHint.AlwaysHide
@@ -783,38 +657,6 @@ Kirigami.Page {
         }
     }
 
-    // "Focus decides": a press anywhere in this pane (the page with its composer, and its header in the
-    // window's toolbar) makes it the active one. The handlers are passive (`PointHandler` takes only a
-    // passive grab), so the press still reaches what is under it; activating moves no focus and no scroll.
-    component PaneTouch: PointHandler {
-        acceptedButtons: Qt.AllButtons
-        onActiveChanged: {
-            if (active && !page.active) {
-                App.activatePane(page.pane);
-            }
-        }
-    }
-    PaneTouch {
-        parent: page
-    }
-    PaneTouch {
-        parent: page.globalToolBarItem
-    }
-    // The inactive pane's header (title and actions) is drawn at 70 % opacity: a veil of the header's own
-    // background colour at 30 % over it. (The header's `opacity` would let the timeline that scrolls under
-    // the toolbar show through.)
-    readonly property alias headerDim: headerDim
-    Rectangle {
-        id: headerDim
-        readonly property Item header: page.globalToolBarItem
-        parent: header
-        z: 1000
-        visible: header !== null && !page.active
-        width: header ? header.width : 0
-        height: header ? header.height : 0
-        color: header ? Qt.alpha(header.Kirigami.Theme.backgroundColor, 0.3) : "transparent"
-    }
-
     // `--page=history`: keep the view at the oldest message while older pages load.
     property alias pinToOldest: timelineView.pinToOldest
     // The timeline's message popups (the fixture pages open them).
@@ -826,11 +668,8 @@ Kirigami.Page {
         id: timelineView
         chatModel: page.chatModel
         composerModel: page.composerModel
-        pane: page.pane
+        pane: page.slot
         anchors.fill: parent
-        anchors.rightMargin: page.panelReserved
-        // A covering panel takes the timeline out of the keyboard's reach (Tab, Shift+Tab).
-        enabled: !page.panelCovers
         visible: page.open
         onComposerRequested: composer.focusInput()
         onPersonRequested: user => page.openSender(user)
@@ -843,32 +682,6 @@ Kirigami.Page {
         visible: !page.open
     }
 
-    // The details panel: made when first asked for; nothing of it exists at the start. It stands
-    // in the page itself (over the composer's strip too) so its height is the page's.
-    Loader {
-        id: panelLoader
-        parent: page
-        active: false
-        z: 10
-        visible: page.panelOpen
-        // (Not anchors: the Loader is reparented to the page after it is made, and an anchor
-        // to the page before that is refused. An explicit `x` does not mirror: the panel stands
-        // on the trailing edge, the left one when the layout is mirrored.)
-        x: page.LayoutMirroring.enabled ? 0 : page.width - width
-        y: 0
-        height: page.height
-        width: page.panelWidth
-        sourceComponent: DetailsPanel {
-            chatModel: page.chatModel
-            beside: page.panelBeside
-            onCloseRequested: page.closeDetails(true)
-            onChatRequested: id => page.conversationRequested(id)
-            onCustomTimerRequested: (conversation, min, max, step, current) => page.openCustomTimerFor(conversation, min, max, step, current)
-        }
-    }
-
-    // A chat the panel offers (a group in common, Message) is to be opened.
-    signal conversationRequested(real id)
     // The menu asks: Archive, Unarchive or Mute "Until…" for the open chat `conv` (the window does
     // the work: `MainWindow`).
     signal archiveAsked(real conv)
@@ -876,11 +689,11 @@ Kirigami.Page {
     signal untilAsked(real conv, var back)
     // The menu's "Search in Chat": the window brings the list's search field forward.
     signal searchAsked
-    // The header's "Open Chat Beside": the window starts its chooser.
+    // The toolbar's "Open to the Side": the window starts its chooser.
     signal chooseBesideAsked
-    // The header's "Swap Chats" and "Close Chat" (pane `pane`): the window does them and moves the keyboard.
+    // The toolbar's "Swap Chats" and "Close Chat": the window does them and moves the keyboard.
     signal swapChatsAsked
-    signal closeChatAsked(int pane)
+    signal closeChatAsked
 
     // What the open chat offers (the core's offer, a map; empty while no chat is open) and the
     // line under the menu's entries: why they are grey, else why Pin is.
@@ -893,9 +706,7 @@ Kirigami.Page {
     DropArea {
         id: drop
         anchors.fill: parent
-        // Not over the panel: a drop there would go to the composer under or beside it.
-        anchors.rightMargin: page.panelReserved
-        enabled: page.open && !page.panelCovers && composer.canAttach && !composer.blocked && !composer.editing
+        enabled: page.open && composer.canAttach && !composer.blocked && !composer.editing
         keys: ["text/uri-list"]
         onDropped: event => {
             composer.attach(event.urls);
@@ -919,7 +730,7 @@ Kirigami.Page {
         }
     }
 
-    // S5: messages dragged from the OTHER chat of a split (`MessageDragProxy`) stage a forward into this
+    // Messages dragged from ANOTHER group's chat (`MessageDragProxy`) stage a forward into this
     // chat's composer: the card shows there, Enter sends it, its X takes it back. A drag from this chat's own
     // pane is not taken. The chat becomes the active one and its composer gets the keyboard.
     DropArea {
@@ -927,16 +738,15 @@ Kirigami.Page {
         objectName: "forwardDrop"
 
         anchors.fill: parent
-        anchors.rightMargin: page.panelReserved
-        enabled: page.open && !page.panelCovers && !composer.blocked && !composer.editing
+        enabled: page.open && !composer.blocked && !composer.editing
         keys: ["kourier/messages"]
         onEntered: drag => {
             const from = drag.source as MessageDragProxy;
-            drag.accepted = from !== null && from.fromPane !== page.pane && from.messages.length > 0;
+            drag.accepted = from !== null && from.fromPane !== page.slot && from.messages.length > 0;
         }
         onDropped: drop => {
             const from = drop.source as MessageDragProxy;
-            if (from === null || from.fromPane === page.pane) {
+            if (from === null || from.fromPane === page.slot) {
                 return;
             }
             const count = from.messages.length;
@@ -948,7 +758,7 @@ Kirigami.Page {
             if (from.fromModel !== null && from.fromModel.selecting) {
                 from.fromModel.selectClear();
             }
-            App.activatePane(page.pane);
+            App.layout.focus(page.groupId);
             Qt.callLater(() => composer.focusInput());
         }
 
@@ -963,7 +773,7 @@ Kirigami.Page {
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 4
-                icon.name: "mail-forward"
+                icon.name: Icons.forward
                 text: (forwardDrop.drag.source as MessageDragProxy)?.messages.length > 1 ? L10n.i18nc("@info:placeholder", "Drop the messages to forward them to this chat") : L10n.i18nc("@info:placeholder", "Drop the message to forward it to this chat")
             }
         }
@@ -975,12 +785,8 @@ Kirigami.Page {
         id: composer
         chatModel: page.chatModel
         composerModel: page.composerModel
-        active: page.active
+        active: page.focused
         visible: page.open
-        // A covering panel takes the composer out of the keyboard's reach: nothing typed lands in it.
-        enabled: !page.panelCovers
-        // Beside the panel the composer stops where the timeline does.
-        rightReserved: page.panelReserved
         // The note "Already sent" -> Delete for Everyone: the question of the message menu. The
         // note goes once the question is up (a row that is not on screen keeps the note).
         onDeleteNoteRequested: message => {

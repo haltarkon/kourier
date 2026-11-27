@@ -45,7 +45,8 @@ std::unique_ptr<ModelBuffers> buildModelBuffers(
 // turn (dropped when none waits any more).
 void deliverModel(int64_t attachment, std::unique_ptr<ModelBuffers> buffers);
 
-// Qt thread: the open of `attachment` failed (`attachment` 0: the oldest waiting `ModelData`).
+// The open of `attachment` failed (`attachment` 0: the oldest waiting `ModelData`). On the Qt
+// thread it acts at once; another thread's call acts on the Qt thread's next turn.
 void failModel(int64_t attachment);
 
 // Qt thread: the fallback colour (`0xRRGGBBAA`) of the `ModelData` waiting for `attachment`; the

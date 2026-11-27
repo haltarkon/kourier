@@ -107,7 +107,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Kirigami.Units.iconSizes.small
                 height: width
-                source: "mail-forward"
+                source: Icons.forward
             }
             QQC2.Label {
                 objectName: "messageDragText"

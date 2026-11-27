@@ -17,12 +17,6 @@ msgstr ""
 
 #: crates/kourier-qt/qml/AccountsDrawer.qml
 #, kde-format
-msgctxt "@info"
-msgid "At least one account stays in the list"
-msgstr "У списку лишається щонайменше один акаунт"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
 msgctxt "@info:tooltip"
 msgid "Open the side panel"
 msgstr "Відкрити бічну панель"
@@ -43,150 +37,7 @@ msgid "Close the side panel"
 msgstr "Закрити бічну панель"
 
 #: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Show in List"
-msgstr "Показувати у списку"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Show Only This Account"
-msgstr "Показувати лише цей акаунт"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@title:menu the color of an account's chats"
-msgid "Color"
-msgstr "Колір"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color: the one of its network"
-msgid "Network Color"
-msgstr "Колір мережі"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Blue"
-msgstr "Синій"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Green"
-msgstr "Зелений"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Teal"
-msgstr "Бірюзовий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Violet"
-msgstr "Фіолетовий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Pink"
-msgstr "Рожевий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Red"
-msgstr "Червоний"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Orange"
-msgstr "Помаранчевий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Yellow"
-msgstr "Жовтий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Gray"
-msgstr "Сірий"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@item:inmenu account color"
-msgid "Dark"
-msgstr "Темний"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Chat List Tag…"
-msgstr "Мітка в списку чатів…"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
-#: crates/kourier-qt/qml/pages/ConversationListPage.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Copy Name"
-msgstr "Скопіювати ім'я"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
-#: crates/kourier-qt/qml/pages/ConversationListPage.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Copy Number or ID"
-msgstr "Скопіювати номер або ID"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
-#: crates/kourier-qt/qml/pages/ConversationListPage.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Copy Link"
-msgstr "Скопіювати посилання"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@option:check, %1 an account's name"
-msgid "Show %1 in the list"
-msgstr "Показувати «%1» у списку"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@action:button all conversations"
-msgid "All Chats"
-msgstr "Усі чати"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@info accessible"
-msgid "Hidden from the list. Ctrl+Space shows or hides it."
-msgstr "Приховано зі списку. Ctrl+Пробіл показує або приховує його."
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@info accessible"
-msgid "Shown in the list. Ctrl+Space shows or hides it."
-msgstr "Показано у списку. Ctrl+Пробіл показує або приховує його."
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
-#, kde-format
-msgctxt "@action:button"
-msgid "Add Account"
-msgstr "Додати акаунт"
-
-#: crates/kourier-qt/qml/AccountsDrawer.qml
+#: crates/kourier-qt/qml/side/SideStrip.qml
 #, kde-format
 msgctxt "@action:button"
 msgid "Settings"
@@ -245,6 +96,25 @@ msgstr "Скасувати"
 
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
+msgctxt "@title:tab"
+msgid "Album"
+msgstr "Альбом"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab"
+msgid "Picture"
+msgstr "Зображення"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@title:tab"
+msgid "3D Model"
+msgstr "3D-модель"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
 msgctxt "@info:status dragged messages were dropped on the other chat, %1 its name"
 msgid "These messages cannot be forwarded to %1."
 msgstr "Ці повідомлення не можна переслати до %1."
@@ -281,18 +151,72 @@ msgstr "Спершу завершіть або скасуйте експорт."
 
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
+msgctxt "@info:status, %1 the name of the saved file"
+msgid "Saved “%1”"
+msgstr "Збережено «%1»"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status"
+msgid "Could not save the message"
+msgstr "Не вдалося зберегти повідомлення"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a message could not be saved"
+msgid "it is no longer open"
+msgstr "його вже не відкрито"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a message could not be saved"
+msgid "there is nothing in the selection to save"
+msgstr "у вибраному немає нічого, що можна зберегти"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a message could not be saved"
+msgid "this chat does not allow saving"
+msgstr "цей чат не дозволяє зберігати"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a file could not be saved"
+msgid "there is no space left on the disk"
+msgstr "на диску немає місця"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a file could not be saved"
+msgid "the folder is not writable"
+msgstr "у цю теку не можна записувати"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status why a file could not be saved"
+msgid "the folder is gone"
+msgstr "теки більше немає"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status, %1 what could not be saved"
+msgid "%1."
+msgstr "%1."
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@info:status, %1 what could not be saved, %2 why"
+msgid "%1: %2."
+msgstr "%1: %2."
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
 msgctxt "@info:status, %1 how many files"
 msgid "Saved %1 file"
 msgid_plural "Saved %1 files"
 msgstr[0] "Збережено %1 файл"
 msgstr[1] "Збережено %1 файли"
 msgstr[2] "Збережено %1 файлів"
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status, %1 the name of the saved file"
-msgid "Saved “%1”"
-msgstr "Збережено «%1»"
 
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
@@ -318,24 +242,6 @@ msgstr "Не вдалося зберегти файл"
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
 msgctxt "@info:status why a file could not be saved"
-msgid "there is no space left on the disk"
-msgstr "на диску немає місця"
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status why a file could not be saved"
-msgid "the folder is not writable"
-msgstr "у цю теку не можна записувати"
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status why a file could not be saved"
-msgid "the folder is gone"
-msgstr "теки більше немає"
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status why a file could not be saved"
 msgid "the message is gone"
 msgstr "повідомлення більше немає"
 
@@ -344,18 +250,6 @@ msgstr "повідомлення більше немає"
 msgctxt "@info:status why a file could not be saved"
 msgid "the file is not on this computer"
 msgstr "файла немає на цьому комп’ютері"
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status, %1 what could not be saved"
-msgid "%1."
-msgstr "%1."
-
-#: crates/kourier-qt/qml/MainWindow.qml
-#, kde-format
-msgctxt "@info:status, %1 what could not be saved, %2 why"
-msgid "%1: %2."
-msgstr "%1: %2."
 
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
@@ -368,6 +262,18 @@ msgstr "Спершу закрийте інше вікно збереження."
 msgctxt "@action:button"
 msgid "Show in Folder"
 msgstr "Показати в теці"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@title:window"
+msgid "Save as Markdown"
+msgstr "Зберегти як Markdown"
+
+#: crates/kourier-qt/qml/MainWindow.qml
+#, kde-format
+msgctxt "@item:inlistbox file type"
+msgid "Markdown"
+msgstr "Markdown"
 
 #: crates/kourier-qt/qml/MainWindow.qml
 #, kde-format
@@ -488,10 +394,11 @@ msgid "Close Chat"
 msgstr "Закрити чат"
 
 #: crates/kourier-qt/qml/components/ConversationDelegate.qml
+#: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
 msgctxt "@action:button"
-msgid "Open in Split View"
-msgstr "Відкрити в розділеному вигляді"
+msgid "Open to the Side"
+msgstr "Відкрити збоку"
 
 #: crates/kourier-qt/qml/components/ConversationDelegate.qml
 #: crates/kourier-qt/qml/components/SearchResultDelegate.qml
@@ -689,6 +596,8 @@ msgstr "Увімкнути посилання-запрошення"
 #: crates/kourier-qt/qml/components/PersonPage.qml
 #: crates/kourier-qt/qml/components/SafetyPage.qml
 #: crates/kourier-qt/qml/dialogs/FolderQuestionDialog.qml
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-qt/qml/workbench/GroupView.qml
 #, kde-format
 msgctxt "@action:button"
 msgid "Back"
@@ -787,6 +696,30 @@ msgid_plural "Forward %1 messages"
 msgstr[0] "Переслати %1 повідомлення"
 msgstr[1] "Переслати %1 повідомлення"
 msgstr[2] "Переслати %1 повідомлень"
+
+#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Copy Name"
+msgstr "Скопіювати ім'я"
+
+#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Copy Number or ID"
+msgstr "Скопіювати номер або ID"
+
+#: crates/kourier-qt/qml/components/PersonCopyMenu.qml
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Copy Link"
+msgstr "Скопіювати посилання"
 
 #: crates/kourier-qt/qml/components/PersonPage.qml
 #, kde-format
@@ -993,14 +926,20 @@ msgstr "Надіслати %1 як оригінальний файл"
 #: crates/kourier-qt/qml/composer/Composer.qml
 #, kde-format
 msgctxt "@info:tooltip"
-msgid "Send as original file: unchanged, shown as a file and not in an album"
-msgstr "Надіслати як оригінальний файл: без змін, показується як файл, а не в альбомі"
+msgid "Send as original file: unchanged, with any location and device data it holds, shown as a file and not in an album"
+msgstr "Надіслати як оригінальний файл: без змін, з усіма даними про місцезнаходження й пристрій, які в ньому є, показується як файл, а не в альбомі"
 
 #: crates/kourier-qt/qml/composer/Composer.qml
 #, kde-format
 msgctxt "@info:tooltip"
-msgid "Sent as the original file. Click to send it as a picture again."
-msgstr "Буде надіслано як оригінальний файл. Клацніть, щоб знову надсилати як зображення."
+msgid "Sent as the original file, with any location and device data it holds. Click to send it as a picture again."
+msgstr "Буде надіслано як оригінальний файл, з усіма даними про місцезнаходження й пристрій, які в ньому є. Клацніть, щоб знову надсилати як зображення."
+
+#: crates/kourier-qt/qml/composer/Composer.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Sent as the original file, with any location and device data it holds. Click to send it as a video again."
+msgstr "Буде надіслано як оригінальний файл, з усіма даними про місцезнаходження й пристрій, які в ньому є. Клацніть, щоб знову надсилати як відео."
 
 #: crates/kourier-qt/qml/composer/Composer.qml
 #, kde-format
@@ -1376,6 +1315,18 @@ msgstr "Переслати…"
 msgctxt "@info:tooltip"
 msgid "Select at least one message to forward."
 msgstr "Виберіть хоча б одне повідомлення, щоб переслати."
+
+#: crates/kourier-qt/qml/composer/SelectionBar.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Save as Markdown…"
+msgstr "Зберегти як Markdown…"
+
+#: crates/kourier-qt/qml/composer/SelectionBar.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Select at least one message to save."
+msgstr "Виберіть принаймні одне повідомлення, щоб зберегти."
 
 #: crates/kourier-qt/qml/composer/SelectionBar.qml
 #, kde-format
@@ -2498,6 +2449,30 @@ msgctxt "@label accessible"
 msgid "Unit of time"
 msgstr "Одиниця часу"
 
+#: crates/kourier-qt/qml/dialogs/ViewerFullButton.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Full Window"
+msgstr "На все вікно"
+
+#: crates/kourier-qt/qml/dialogs/ViewerFullButton.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Leave Full Window"
+msgstr "Повернути у вкладку"
+
+#: crates/kourier-qt/qml/dialogs/ViewerFullButton.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Full Window (F11)"
+msgstr "На все вікно (F11)"
+
+#: crates/kourier-qt/qml/dialogs/ViewerFullButton.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Leave Full Window (F11)"
+msgstr "Повернути у вкладку (F11)"
+
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
 msgctxt "@action:button the chat's header opens the page of the person or the group, %1 its name"
@@ -2513,26 +2488,14 @@ msgstr "Таймер тимчасових повідомлень: %1"
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
 msgctxt "@action:button"
-msgid "Show Other Chat"
-msgstr "Показати інший чат"
-
-#: crates/kourier-qt/qml/pages/ChatPage.qml
-#, kde-format
-msgctxt "@info:tooltip, %1 the other chat's name"
-msgid "Show %1"
-msgstr "Показати %1"
-
-#: crates/kourier-qt/qml/pages/ChatPage.qml
-#, kde-format
-msgctxt "@action:button"
 msgid "Disappearing Messages"
 msgstr "Тимчасові повідомлення"
 
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
-msgctxt "@action:button"
-msgid "Open Chat Beside"
-msgstr "Відкрити чат поруч"
+msgctxt "@info:tooltip, %1 a keyboard shortcut"
+msgid "Open to the Side (%1)"
+msgstr "Відкрити збоку (%1)"
 
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
@@ -2551,12 +2514,6 @@ msgstr "Пошук у чаті"
 msgctxt "@info:tooltip, %1 a keyboard shortcut"
 msgid "Search in Chat (%1)"
 msgstr "Пошук у чаті (%1)"
-
-#: crates/kourier-qt/qml/pages/ChatPage.qml
-#, kde-format
-msgctxt "@action:inmenu"
-msgid "Close Split View"
-msgstr "Закрити розділений вигляд"
 
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
@@ -2658,6 +2615,12 @@ msgstr "Розархівувати"
 
 #: crates/kourier-qt/qml/pages/ChatPage.qml
 #, kde-format
+msgctxt "@info:tooltip, %1 a keyboard shortcut"
+msgid "Close Chat (%1)"
+msgstr "Закрити чат (%1)"
+
+#: crates/kourier-qt/qml/pages/ChatPage.qml
+#, kde-format
 msgctxt "@action:inmenu"
 msgid "Clear Chat History…"
 msgstr "Очистити історію чату…"
@@ -2699,18 +2662,21 @@ msgid "Drop the messages to forward them to this chat"
 msgstr "Відпустіть повідомлення, щоб переслати їх у цей чат"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, javascript-format, kde-format
 msgctxt "@item:intext, %1 a percentage number"
 msgid "%1%"
 msgstr "%1%"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:status, %1 how many percent of the old messages are indexed"
 msgid "Older messages are still being prepared for search (%1)"
 msgstr "Старіші повідомлення ще готуються до пошуку (%1)"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info accessible, %1 how many"
 msgid "%1 message found"
@@ -2732,24 +2698,28 @@ msgid "These chats are archived. They come back to your chats when a new message
 msgstr "Ці чати заархівовано. Вони повернуться до списку чатів, коли надійде нове повідомлення."
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchTabChip.qml
 #, kde-format
 msgctxt "@info:status, the search is limited to this chat, %1 the chat's name"
 msgid "In: %1"
 msgstr "У чаті: %1"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchTabChip.qml
 #, kde-format
 msgctxt "@action:button"
 msgid "Search All Chats"
 msgstr "Шукати в усіх чатах"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Search"
 msgstr "Пошук"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Search by regular expression"
@@ -2774,42 +2744,73 @@ msgid "Search conversations (%1)"
 msgstr "Пошук чатів (%1)"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info accessible"
 msgid "Regular Expression"
 msgstr "Регулярний вираз"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info accessible"
 msgid "Search messages by a regular expression"
 msgstr "Пошук повідомлень за регулярним виразом"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:tooltip"
 msgid "Regular Expression"
 msgstr "Регулярний вираз"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info accessible"
 msgid "Match Case"
 msgstr "З урахуванням регістру"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:tooltip"
 msgid "Match Case"
 msgstr "З урахуванням регістру"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:tooltip"
 msgid "Match Case (turn on Regular Expression first)"
 msgstr "З урахуванням регістру (спершу ввімкніть регулярний вираз)"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Open in Tab"
+msgstr "Відкрити у вкладці"
+
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Open this search in a tab, with room for longer lines"
+msgstr "Відкрити цей пошук у вкладці, де вистачає місця для довших рядків"
+
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#, kde-format
+msgctxt "@info:status"
+msgid "Messages are searched in the Search tab"
+msgstr "Повідомлення шукають у вкладці «Пошук»"
+
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Search in Tab"
+msgstr "Шукати у вкладці"
+
+#: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@action:button"
 msgid "Save as Filter"
@@ -2840,6 +2841,7 @@ msgid "Kourier looked through many messages and found none yet."
 msgstr "Kourier переглянув багато повідомлень і поки нічого не знайшов."
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info:placeholder, %1 what was searched for"
 msgid "No results for “%1”"
@@ -2927,6 +2929,7 @@ msgid "Chats"
 msgstr "Чати"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
 #, kde-format
 msgctxt "@info accessible, the hits of a search in the messages"
 msgid "Messages"
@@ -2953,8 +2956,8 @@ msgstr "Назад до чатів"
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
 #, kde-format
 msgctxt "@action:inmenu"
-msgid "Open in Split View"
-msgstr "Відкрити в розділеному вигляді"
+msgid "Open to the Side"
+msgstr "Відкрити збоку"
 
 #: crates/kourier-qt/qml/pages/ConversationListPage.qml
 #, kde-format
@@ -3282,6 +3285,30 @@ msgstr "Від квадрата до кола."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
 #, kde-format
+msgctxt "@label:listbox"
+msgid "Chat list position"
+msgstr "Розташування списку чатів"
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@info"
+msgid "Where the side bar and the chat list stand in the window."
+msgstr "Де в вікні стоять бічна смуга та список чатів."
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@item:inlistbox chat list position"
+msgid "Left"
+msgstr "Ліворуч"
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@item:inlistbox chat list position"
+msgid "Right"
+msgstr "Праворуч"
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
 msgctxt "@option:check"
 msgid "Tint chats with their account's color"
 msgstr "Підфарбовувати чати кольором їхнього акаунта"
@@ -3512,14 +3539,14 @@ msgstr "Файли з даними про місцезнаходження"
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
 #, kde-format
 msgctxt "@info"
-msgid "Such files are sent with their location, without a question."
-msgstr "Такі файли надсилаються з місцезнаходженням, без запитання."
+msgid "Files Kourier cannot clean are sent with their location, without a question."
+msgstr "Файли, які Kourier не може очистити, надсилаються з даними про місцезнаходження, без запитання."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
 #, kde-format
 msgctxt "@info"
-msgid "Such files stay in the list; everything else is sent."
-msgstr "Такі файли лишаються в списку; усе інше надсилається."
+msgid "Files Kourier cannot clean stay in the list; everything else is sent."
+msgstr "Файли, які Kourier не може очистити, лишаються в списку; решта надсилається."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
 #, kde-format
@@ -3652,6 +3679,199 @@ msgstr "Про Kourier"
 msgctxt "@info the application's version"
 msgid "Version %1"
 msgstr "Версія %1"
+
+#: crates/kourier-qt/qml/side/AccountEntry.qml
+#, kde-format
+msgctxt "@option:check, %1 an account's name"
+msgid "Show %1 in the list"
+msgstr "Показувати «%1» у списку"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@info"
+msgid "At least one account stays in the list"
+msgstr "У списку лишається щонайменше один акаунт"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Show in List"
+msgstr "Показувати у списку"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Show Only This Account"
+msgstr "Показувати лише цей акаунт"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@title:menu the color of an account's chats"
+msgid "Color"
+msgstr "Колір"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color: the one of its network"
+msgid "Network Color"
+msgstr "Колір мережі"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Blue"
+msgstr "Синій"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Green"
+msgstr "Зелений"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Teal"
+msgstr "Бірюзовий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Violet"
+msgstr "Фіолетовий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Pink"
+msgstr "Рожевий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Red"
+msgstr "Червоний"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Orange"
+msgstr "Помаранчевий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Yellow"
+msgstr "Жовтий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Gray"
+msgstr "Сірий"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@item:inmenu account color"
+msgid "Dark"
+msgstr "Темний"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Chat List Tag…"
+msgstr "Мітка в списку чатів…"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@action:button all conversations"
+msgid "All Chats"
+msgstr "Усі чати"
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@info accessible"
+msgid "Hidden from the list. Ctrl+Space shows or hides it."
+msgstr "Приховано зі списку. Ctrl+Пробіл показує або приховує його."
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#, kde-format
+msgctxt "@info accessible"
+msgid "Shown in the list. Ctrl+Space shows or hides it."
+msgstr "Показано у списку. Ctrl+Пробіл показує або приховує його."
+
+#: crates/kourier-qt/qml/side/AccountsPanel.qml
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Add Account"
+msgstr "Додати акаунт"
+
+#: crates/kourier-qt/qml/side/AccountsView.qml
+#, kde-format
+msgctxt "@title:window accessible, the side area's list of accounts"
+msgid "Accounts"
+msgstr "Акаунти"
+
+#: crates/kourier-qt/qml/side/AccountsView.qml
+#, kde-format
+msgctxt "@title"
+msgid "Accounts"
+msgstr "Акаунти"
+
+#: crates/kourier-qt/qml/side/SideDivider.qml
+#, kde-format
+msgctxt "@info accessible, the grab bar between the side area and the pages"
+msgid "Side area width"
+msgstr "Ширина бічної панелі"
+
+#: crates/kourier-qt/qml/side/SideDivider.qml
+#, kde-format
+msgctxt "@info accessible"
+msgid "Move it with the arrow keys or the mouse. Double click puts back the usual width."
+msgstr "Пересувайте її клавішами зі стрілками або мишею. Подвійне клацання повертає звичайну ширину."
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@info accessible, the strip of the views of the side area"
+msgid "Side area views"
+msgstr "Види бічної панелі"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Move to Left Edge"
+msgstr "Перенести до лівого краю"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:inmenu"
+msgid "Move to Right Edge"
+msgstr "Перенести до правого краю"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:button, a view of the side area"
+msgid "Chats"
+msgstr "Чати"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:button, a view of the side area"
+msgid "Archive"
+msgstr "Архів"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:button, a view of the side area"
+msgid "Search"
+msgstr "Пошук"
+
+#: crates/kourier-qt/qml/side/SideStrip.qml
+#, kde-format
+msgctxt "@action:button, a view of the side area"
+msgid "Accounts"
+msgstr "Акаунти"
 
 #: crates/kourier-qt/qml/timeline/MessageDelegate.qml
 #, kde-format
@@ -3918,6 +4138,12 @@ msgstr "Скопіювати текст"
 
 #: crates/kourier-qt/qml/timeline/MessageMenu.qml
 #, kde-format
+msgctxt "@action:inmenu"
+msgid "Save as Markdown…"
+msgstr "Зберегти як Markdown…"
+
+#: crates/kourier-qt/qml/timeline/MessageMenu.qml
+#, kde-format
 msgctxt "@action:inmenu accessible, %1 the address"
 msgid "Copy Link Address %1"
 msgstr "Скопіювати адресу посилання %1"
@@ -4140,6 +4366,36 @@ msgstr[2] "Читати це повідомлення далі, %1 слів"
 msgctxt "@title:dialog"
 msgid "Open Link?"
 msgstr "Відкрити посилання?"
+
+#: crates/kourier-qt/qml/workbench/GroupView.qml
+#, kde-format
+msgctxt "@action:button, %1 a tab's title"
+msgid "Close %1"
+msgstr "Закрити %1"
+
+#: crates/kourier-qt/qml/workbench/SearchPanel.qml
+#, kde-format
+msgctxt "@info accessible"
+msgid "Search messages"
+msgstr "Пошук повідомлень"
+
+#: crates/kourier-qt/qml/workbench/TabSwitcher.qml
+#, kde-format
+msgctxt "@title:window accessible name of the tab switcher"
+msgid "Switch Tab"
+msgstr "Перемикання вкладок"
+
+#: crates/kourier-qt/qml/workbench/Workbench.qml
+#, kde-format
+msgctxt "@info:tooltip accessible name of a divider between two chats above each other"
+msgid "Resize the chats above each other"
+msgstr "Змінити розмір чатів, що один над одним"
+
+#: crates/kourier-qt/qml/workbench/Workbench.qml
+#, kde-format
+msgctxt "@info:tooltip accessible name of a divider between two chats side by side"
+msgid "Resize the chats beside each other"
+msgstr "Змінити розмір чатів, що поруч"
 
 #: crates/kourier-qt/src/app.rs
 #, kde-format
@@ -5010,6 +5266,7 @@ msgstr "Уже надіслано"
 #: crates/kourier-viewmodel/src/core_source/forwarding.rs
 #: crates/kourier-viewmodel/src/names.rs
 #: crates/kourier-viewmodel/src/preview.rs
+#: crates/kourier-viewmodel/src/save_name.rs
 #: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@item:intext a person without a name"
@@ -5017,6 +5274,7 @@ msgid "Unknown"
 msgstr "Невідомий користувач"
 
 #: crates/kourier-viewmodel/src/core_source.rs
+#: crates/kourier-viewmodel/src/markdown.rs
 #: crates/kourier-viewmodel/src/preview.rs
 #: crates/kourier-viewmodel/src/selection.rs
 #: crates/kourier-viewmodel/src/timeline.rs
@@ -5282,6 +5540,7 @@ msgid "Broadcast list"
 msgstr "Список розсилки"
 
 #: crates/kourier-viewmodel/src/export/mod.rs
+#: crates/kourier-viewmodel/src/save_name.rs
 #, kde-format
 msgctxt "@title:window the title of an exported direct chat"
 msgid "Chat"
@@ -5550,6 +5809,12 @@ msgstr "Не буде надіслано: у ньому записано, де �
 msgctxt "@info:tooltip a file that will be sent with the place it was taken still in it"
 msgid "Location and device data stay in this file"
 msgstr "У цьому файлі лишаються дані про місцезнаходження й пристрій"
+
+#: crates/kourier-viewmodel/src/files.rs
+#, kde-format
+msgctxt "@info:tooltip a Matroska or WebM video whose metadata Kourier cannot read, so it may hold where it was made"
+msgid "May still hold its location and device data"
+msgstr "Може досі містити дані про місцезнаходження й пристрій"
 
 #: crates/kourier-viewmodel/src/files.rs
 #, kde-format
@@ -6366,6 +6631,36 @@ msgstr "Посилання-запрошення ввімкнено"
 msgctxt "@info:status toast after Turn Off Invite Link"
 msgid "The invite link is off"
 msgstr "Посилання-запрошення вимкнено"
+
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab"
+msgid "Group"
+msgstr "Група"
+
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab"
+msgid "Person"
+msgstr "Особа"
+
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab"
+msgid "Settings"
+msgstr "Налаштування"
+
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab"
+msgid "Search"
+msgstr "Пошук"
+
+#: crates/kourier-viewmodel/src/layout/view.rs
+#, kde-format
+msgctxt "@title:tab, %1 the text searched for"
+msgid "Search: %1"
+msgstr "Пошук: %1"
 
 #: crates/kourier-viewmodel/src/login.rs
 #, kde-format
@@ -7813,6 +8108,28 @@ msgctxt "@option:check the person has read the warning before linking"
 msgid "I have read this"
 msgstr "Прочитано"
 
+#: crates/kourier-viewmodel/src/markdown.rs
+#: crates/kourier-viewmodel/src/preview.rs
+#, kde-format
+msgctxt "@info:preview kind of message"
+msgid "View-once media"
+msgstr "Одноразовий медіафайл"
+
+#: crates/kourier-viewmodel/src/markdown.rs
+#, kde-format
+msgctxt "@info:placeholder in a saved transcript"
+msgid "the rest of this message has not arrived yet"
+msgstr "решта цього повідомлення ще не надійшла"
+
+#: crates/kourier-viewmodel/src/markdown.rs
+#, kde-format
+msgctxt "@info:placeholder in a saved transcript"
+msgid "%1 disappearing message was left out"
+msgid_plural "%1 disappearing messages were left out"
+msgstr[0] "%1 тимчасове повідомлення пропущено"
+msgstr[1] "%1 тимчасові повідомлення пропущено"
+msgstr[2] "%1 тимчасових повідомлень пропущено"
+
 #. TRANSLATORS: the name of a person with no name, made from the end of their id: %1 is four characters.
 #: crates/kourier-viewmodel/src/names.rs
 #, kde-format
@@ -8124,12 +8441,6 @@ msgstr "Для цього повідомлення потрібна новіша
 msgctxt "@info:preview content that is not shown"
 msgid "This kind of message cannot be shown here yet."
 msgstr "Такі повідомлення тут поки що не показуються."
-
-#: crates/kourier-viewmodel/src/preview.rs
-#, kde-format
-msgctxt "@info:preview kind of message"
-msgid "View-once media"
-msgstr "Одноразовий медіафайл"
 
 #: crates/kourier-viewmodel/src/preview.rs
 #, kde-format
@@ -9619,6 +9930,36 @@ msgstr "Повідомлення і вкладення зберігаються 
 #: packaging/app.kourier.Kourier.metainfo.xml
 msgid "The Kourier developers"
 msgstr "Розробники Kourier"
+
+#, kde-format
+#~ msgctxt "@title:tab"
+#~ msgid "Viewer"
+#~ msgstr "Переглядач"
+
+#, kde-format
+#~ msgctxt "@action:button"
+#~ msgid "Open in Split View"
+#~ msgstr "Відкрити в розділеному вигляді"
+
+#, kde-format
+#~ msgctxt "@action:button"
+#~ msgid "Show Other Chat"
+#~ msgstr "Показати інший чат"
+
+#, kde-format
+#~ msgctxt "@info:tooltip, %1 the other chat's name"
+#~ msgid "Show %1"
+#~ msgstr "Показати %1"
+
+#, kde-format
+#~ msgctxt "@action:inmenu"
+#~ msgid "Close Split View"
+#~ msgstr "Закрити розділений вигляд"
+
+#, kde-format
+#~ msgctxt "@action:inmenu"
+#~ msgid "Open in Split View"
+#~ msgstr "Відкрити в розділеному вигляді"
 
 #, kde-format
 #~ msgctxt "@label:listbox the look of the forwarded messages"

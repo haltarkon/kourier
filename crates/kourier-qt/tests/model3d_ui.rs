@@ -146,7 +146,7 @@ MainWindow {
                 }
                 win.ev = Qt.createQmlObject("import QtTest\nTestEvent {}", win.contentItem, "model3d_ui_events.qml");
                 // The lists the worker thread delivers, and a failed open: the Rust side of the
-                // test feeds them a moment from now.
+                // test answers again and again, and each object takes the first answer it sees.
                 win.data5 = Qt.createQmlObject("import app.kourier\nModelData { attachment: 5; fallback: \"#102030\" }", win, "model3d_ui_data5.qml");
                 win.data6 = Qt.createQmlObject("import app.kourier\nModelData { attachment: 6 }", win, "model3d_ui_data6.qml");
                 win.bubble = bubbleComponent.createObject(win.contentItem, {
@@ -746,8 +746,13 @@ fn main() {
 
     // What the core's mesh gives the worker: two triangles, the first red and the second with no
     // colour of its own (it takes the object's fallback), in a box 2 x 3 x 4 mm.
-    let feeder = std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+    // The QML makes the two objects only once the window shows and the app has loaded, which a
+    // loaded machine can take longer for than any fixed wait (the hand-over was lost after 1.5 s
+    // three times): the feeder answers again every 50 ms until the test ends. An answer that finds
+    // no object waiting is dropped, and an object takes only the first (it waits no more).
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    let feeder = std::thread::spawn(move || {
         let positions: [f32; 18] = [
             0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, // counter-clockwise: up
             0.0, 0.0, 4.0, 0.0, 1.0, 4.0, 2.0, 3.0, 4.0, // clockwise: down
@@ -760,18 +765,22 @@ fn main() {
             &[0.0, 0.0, 0.0],
             &[2.0, 3.0, 4.0],
         );
-        // The first waits with a fallback of its own (#102030 in the QML), the worker hands the
-        // lists over whichever colour it was given: the fallback is part of the build.
-        let own = qobject::build_model_buffers(
-            &positions,
-            &colors,
-            0x1020_30ff,
-            &[0.0, 0.0, 0.0],
-            &[2.0, 3.0, 4.0],
-        );
         drop(built);
-        qobject::deliver_model(5, own);
-        qobject::fail_model(6);
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            // The first waits with a fallback of its own (#102030 in the QML), the worker hands
+            // the lists over whichever colour it was given: the fallback is part of the build.
+            let own = qobject::build_model_buffers(
+                &positions,
+                &colors,
+                0x1020_30ff,
+                &[0.0, 0.0, 0.0],
+                &[2.0, 3.0, 4.0],
+            );
+            qobject::deliver_model(5, own);
+            // From this thread the failure, too, acts on the Qt thread's next turn.
+            qobject::fail_model(6);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     });
 
     let mut engine = QQmlApplicationEngine::new();
@@ -783,8 +792,9 @@ fn main() {
         );
     }
     let code = qt.as_mut().map_or(1, |q| q.exec());
-    drop(engine);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     feeder.join().expect("the feeder thread");
+    drop(engine);
     kourier_qt::media::set_store(None);
     if code != 0 {
         println!(

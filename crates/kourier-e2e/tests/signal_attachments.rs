@@ -28,8 +28,8 @@
 //! [`located_files_leave_only_as_agreed`] (LOC): a phone JPEG with GPS needs no question (the
 //! plan says it will not leave with its location) and arrives without it; a located HEIC,
 //! which Signal sends as it is, is refused without the user's agreement and arrives
-//! byte-identical with it; a located JPEG that cannot be cleaned fails its message with a
-//! log-safe reason, and nothing of it is uploaded.
+//! byte-identical with it; a located JPEG that cannot be cleaned is refused for its location (agreed: sent as it is) and
+//! nothing of the refused send is uploaded.
 //!
 //! Skips with a message when Node ≥ 24 or `tests/mock-harness/node_modules` is missing
 //! (`KOURIER_REQUIRE_MOCK_HARNESS=1` fails instead).
@@ -44,8 +44,8 @@ use kourier_core::facade::{
     UiEvent,
 };
 use kourier_model::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentState, Body, ConversationId, FailReason,
-    OutgoingState, Text,
+    Attachment, AttachmentId, AttachmentKind, AttachmentState, Body, ConversationId, OutgoingState,
+    Text,
 };
 use serde_json::Value;
 use support::harness::{ForgedPointer, OutgoingFile, SendAttachments};
@@ -846,9 +846,10 @@ async fn located_files_leave_only_as_agreed() {
         "only the agreed send uploaded"
     );
 
-    // A located JPEG that neither re-encodes nor strips (broken after its EXIF): the plan
-    // trusts Signal to clean it, Signal cannot, and the message fails with a log-safe reason
-    // instead of leaving with its location. Nothing of it is uploaded.
+    // A located JPEG that neither re-encodes nor strips (broken after its EXIF): the plan trusts Signal to
+    // clean it, but the import tries `clean_still` (M1 B2), fails, and asks like for any file it cannot clean:
+    // without the user's agreement the send is refused for its location and nothing is uploaded; with it the
+    // file goes as a file, as it is.
     let app1_end = 4 + usize::from(u16::from_be_bytes([phone[4], phone[5]]));
     assert_eq!(&phone[2..4], [0xff, 0xe1], "the sample's APP1 follows SOI");
     let mut broken = phone[..app1_end].to_vec();
@@ -862,24 +863,119 @@ async fn located_files_leave_only_as_agreed() {
     );
     let uploads_before = world.harness.send_stats().await.expect("stats").uploads;
     send_picture(&app, conv, &broken_path, "cannot be cleaned", false);
-    let row = app
-        .wait_row_where(conv, "the picture that cannot be cleaned", |row| {
-            caption_is(&row.body, "cannot be cleaned")
-                && matches!(row.out_state, Some(OutgoingState::Failed { .. }))
+    let refused = app
+        .event("the picture that cannot be cleaned", |e| match e {
+            UiEvent::ActionFailed {
+                action: "SendFiles",
+                subject: ActionSubject::Files(f),
+                ..
+            } => Some(f.refused.clone()),
+            _ => None,
         })
         .await;
-    let Some(OutgoingState::Failed { reason, retryable }) = &row.out_state else {
-        unreachable!()
-    };
-    assert_eq!(*reason, FailReason::Other("invalid input".into()));
-    assert!(!retryable, "no retry can clean it");
-    let shown = format!("{row:?}");
-    assert!(!shown.contains("broken.jpg"), "{shown}");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].reason, FileRefusal::Location);
     assert_eq!(
         world.harness.send_stats().await.expect("stats").uploads,
         uploads_before,
         "nothing of it was uploaded"
     );
+    send_picture(&app, conv, &broken_path, "agreed anyway", true);
+    let message = alice_receives(&world, &me).await;
+    assert_eq!(message["body"], "agreed anyway");
+    let pointer = pointers_in(&message).remove(0);
+    let fetched = world
+        .harness
+        .fetch_attachment(&pointer)
+        .await
+        .expect("broken");
+    assert!(fetched.mac_valid && fetched.digest_valid, "{fetched:?}");
+    assert_eq!(fetched.bytes(), broken, "agreed: as it is");
+
+    app.stop().await;
+    world.shutdown().await;
+}
+
+/// M1 B3: a located clip is cleaned at import and arrives at the contact with no marker of the places a clean empties
+/// and its kept samples byte-equal, without a name (an MP4 loses it); an `.mkv` arrives as `video/x-matroska` WITH its
+/// own name (user decision T2: a format that travels alone keeps it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleaned_clip_arrives_clean_and_an_mkv_keeps_its_name() {
+    init_tracing();
+    let Some(world) = World::start().await else {
+        return;
+    };
+    let media = tempfile::tempdir().expect("media dir");
+    let picked = tempfile::tempdir().expect("picked files");
+    let mut app = App::start_with_media(world.tmp.path(), &world.env, media.path()).await;
+    let (account, device) = app.link(&world).await;
+    let me = device.device_ref.clone();
+    let conv = app.accept(&world, account, &device, &world.alice).await;
+
+    let clip = kourier_media::sample_clip(kourier_media::SampleLocated::Clip).expect("clip");
+    assert!(matches!(
+        look_of(&clip.bytes),
+        kourier_media::Look::Found(_)
+    ));
+    let clip_path = picked.path().join("clip.mp4");
+    std::fs::write(&clip_path, &clip.bytes).expect("write the clip");
+    assert_eq!(
+        leaves_located(&app, conv, std::slice::from_ref(&clip_path)).await,
+        [false],
+        "a clip the cleaner takes asks nothing"
+    );
+    // Not agreed: the clip is cleaned anyway.
+    send_picture(&app, conv, &clip_path, "the clip", false);
+    let message = alice_receives(&world, &me).await;
+    assert_eq!(message["body"], "the clip");
+    let pointer = pointers_in(&message).remove(0);
+    assert_eq!(pointer["contentType"], "video/mp4");
+    assert!(
+        pointer.get("fileName").is_none_or(Value::is_null),
+        "an MP4 loses its name"
+    );
+    let fetched = world
+        .harness
+        .fetch_attachment(&pointer)
+        .await
+        .expect("clip");
+    assert!(fetched.mac_valid && fetched.digest_valid, "{fetched:?}");
+    let got = fetched.bytes();
+    assert_eq!(look_of(&got), kourier_media::Look::None);
+    assert!(
+        !got.windows(kourier_media::SAMPLE_CANARY.len())
+            .any(|w| w == kourier_media::SAMPLE_CANARY),
+        "no canary arrives"
+    );
+    assert_eq!(
+        got.len() as u64,
+        clip.bytes.len() as u64 - clip.trailer,
+        "the trailer is dropped"
+    );
+    for range in &clip.kept {
+        let (a, b) = (range.start as usize, range.end as usize);
+        assert_eq!(got[a..b], clip.bytes[a..b], "a kept sample is equal");
+    }
+
+    // An MKV: EBML header with DocType `matroska`, then a Segment of noise.
+    let mut mkv = vec![0x1a, 0x45, 0xdf, 0xa3, 0x8b, 0x42, 0x82, 0x88];
+    mkv.extend_from_slice(b"matroska");
+    mkv.extend_from_slice(&[0x18, 0x53, 0x80, 0x67]);
+    mkv.extend(noise(50_000, 9));
+    let mkv_path = picked.path().join("movie.mkv");
+    std::fs::write(&mkv_path, &mkv).expect("write the mkv");
+    send_picture(&app, conv, &mkv_path, "the mkv", false);
+    let message = alice_receives(&world, &me).await;
+    assert_eq!(message["body"], "the mkv");
+    let pointer = pointers_in(&message).remove(0);
+    assert_eq!(pointer["contentType"], "video/x-matroska");
+    assert_eq!(
+        pointer["fileName"], "movie.mkv",
+        "an MKV keeps its own name"
+    );
+    let fetched = world.harness.fetch_attachment(&pointer).await.expect("mkv");
+    assert!(fetched.mac_valid && fetched.digest_valid, "{fetched:?}");
+    assert_eq!(fetched.bytes(), mkv);
 
     app.stop().await;
     world.shutdown().await;

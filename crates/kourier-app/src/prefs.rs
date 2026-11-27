@@ -411,7 +411,7 @@ pub struct Prefs {
     /// The conversation the first chat pane showed when Kourier last ran (`open-chat`, a core
     /// conversation id; absent = none, 0 and anything that is no positive integer read as none).
     /// ONE owner, the App (`DesktopHandle::update_prefs`), not listed by the Settings page; the
-    /// restore after the first frame of the list reads it (`restore_plan`, kourier-qt).
+    /// restore after the first frame of the list reads it once when `layout` is absent (`Layout::from_old`).
     #[serde(
         skip_serializing_if = "is_no_chat",
         deserialize_with = "lenient_chat_id"
@@ -433,6 +433,18 @@ pub struct Prefs {
         deserialize_with = "lenient_split_width"
     )]
     pub split_width: f64,
+    /// The layout of the chat groups (`layout`, the text of `Layout::to_saved`: a JSON object;
+    /// absent while empty; anything that is no string reads as empty). ONE owner, the App
+    /// (`DesktopHandle::update_prefs`), not listed by the Settings page (the `open-chat`
+    /// pattern). It replaces `open-chat`, `split-chat` and `split-width`: those three stay
+    /// readable (the first start after the change builds the layout from them,
+    /// `Layout::from_old`) and the App's first save of `layout` sets them to none / the default,
+    /// so they leave the file. While `layout` is present it wins.
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient_layout"
+    )]
+    pub layout: String,
 }
 
 /// The smallest and the largest share the divider of the split may keep, and the default.
@@ -477,6 +489,12 @@ fn lenient_split_width<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error>
         toml::Value::Integer(n) => clamp_split_width(n as f64),
         _ => SPLIT_WIDTH_DEFAULT,
     })
+}
+
+/// `layout`: a string, else empty (the layout is then built from the old keys).
+fn lenient_layout<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(value.as_str().map(str::to_owned).unwrap_or_default())
 }
 
 /// `model-slicer`: a table id of [`crate::slicers`], else the default (empty).
@@ -721,6 +739,7 @@ impl Default for Prefs {
             open_chat: 0,
             split_chat: 0,
             split_width: SPLIT_WIDTH_DEFAULT,
+            layout: String::new(),
         }
     }
 }
@@ -979,6 +998,42 @@ mod tests {
         }
     }
 
+    /// The `layout` key: absent while empty, anything that is no string reads as empty, and the
+    /// whole file is kept. The old keys and `layout` read side by side (the App decides which
+    /// wins: `layout` when present); the App's first save of `layout` clears the three old
+    /// fields, which then leave the file.
+    #[test]
+    fn the_layout_key_is_lenient_and_the_old_keys_leave_with_the_first_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("kourier.toml");
+        assert!(Prefs::load(&path).expect("missing").layout.is_empty());
+        for value in ["3", "true", "[1]", "{ a = 1 }", "1.5"] {
+            std::fs::write(&path, format!("tray = true\nlayout = {value}\n")).expect("write");
+            let p = Prefs::load(&path).expect("a bad value is not an error");
+            assert!(p.layout.is_empty() && p.tray, "{value}");
+        }
+        // Old keys only: they read, `layout` is empty; the first save of `layout` drops them.
+        std::fs::write(&path, "open-chat = 7\nsplit-chat = 9\nsplit-width = 0.6\n").expect("write");
+        let mut p = Prefs::load(&path).expect("old keys");
+        assert_eq!((p.open_chat, p.split_chat, p.split_width), (7, 9, 0.6));
+        assert!(p.layout.is_empty());
+        p.layout = "{\"v\":1}".to_owned();
+        p.open_chat = 0;
+        p.split_chat = 0;
+        p.split_width = SPLIT_WIDTH_DEFAULT;
+        p.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("layout = "), "{text}");
+        for key in ["open-chat", "split-chat", "split-width"] {
+            assert!(!text.contains(key), "{key}: {text}");
+        }
+        // Both present: both are read; the App takes `layout`.
+        std::fs::write(&path, "open-chat = 7\nlayout = \"{\\\"v\\\":1}\"\n").expect("write");
+        let both = Prefs::load(&path).expect("both");
+        assert_eq!(both.open_chat, 7);
+        assert_eq!(both.layout, "{\"v\":1}");
+    }
+
     /// A bad `hidden-accounts` entry (not a uuid, not a string) is skipped and the rest of
     /// the list and of the file is kept; a value that is no list reads as none hidden (L3).
     #[test]
@@ -1046,6 +1101,7 @@ mod tests {
             open_chat: 41,
             split_chat: 42,
             split_width: 0.375,
+            layout: "{\"v\":1}".to_owned(),
         };
         prefs.save(&path).expect("save");
         assert_eq!(Prefs::load(&path).expect("load"), prefs);
@@ -1061,6 +1117,7 @@ mod tests {
         assert!(text.contains("open-chat = 41"), "{text}");
         assert!(text.contains("split-chat = 42"), "{text}");
         assert!(text.contains("split-width = 0.375"), "{text}");
+        assert!(text.contains("layout = "), "{text}");
         assert!(!text.contains("round-avatars"), "{text}");
         assert!(text.contains("location-files = \"never\""), "{text}");
         assert!(text.contains("forward-look = \"quoted\""), "{text}");

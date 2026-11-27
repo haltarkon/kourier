@@ -2625,6 +2625,16 @@ async fn wait_closed_1000(h: &H, conn: ConnId, what: &str) {
     );
 }
 
+/// Waits until the first row's durable count of failed runs is `n`. The close reaches the fake while the socket's loop
+/// ends, and the socket's end (`Session::socket_ended`) counts the failed run AFTER that, so a read right after
+/// [`wait_closed_1000`] can still see the old count (strike of 2026-11-19: "one failed run", left 0, in a full ci).
+async fn wait_failed_runs(h: &H, n: u32, what: &str) {
+    wait_file(h, what, |db: &ZoneDb| {
+        db.read(store::send_tasks).expect("the tasks")[0].attempts == n
+    })
+    .await;
+}
+
 /// Waits for the retry at `when` the backoff announced, moves both clocks there and waits for `Online`.
 async fn reconnect_at(h: &mut H, when: u64) {
     h.wait_state("Offline with the retry", retry_at(when)).await;
@@ -2672,7 +2682,7 @@ async fn deadline_no_ack_within_60_s_closes_1000_and_the_next_socket_writes_the_
     assert_eq!(m.closed(first), None, "closed before ACK_WITHIN");
     h.advance_to(at(60)).await;
     wait_closed_1000(&h, first, "no ack within 60 s").await;
-    assert_eq!(tasks(&h)[0].attempts, 1, "one failed run");
+    wait_failed_runs(&h, 1, "one failed run").await;
 
     reconnect_at(&mut h, at(65)).await;
     wait_boxes(&h, 2).await;
@@ -2798,9 +2808,9 @@ async fn deadline_every_ack_heard_and_every_frame_written_starts_it_again_child(
     assert_eq!(m.closed(first), None, "the update's frame pushed nothing");
     h.advance_to(at(140)).await;
     wait_closed_1000(&h, first, "no reflect-ack of the update").await;
+    wait_failed_runs(&h, 1, "one failed run").await;
     let row = tasks(&h).remove(0);
     assert_eq!(row.state, SendState::Acked);
-    assert_eq!(row.attempts, 1, "one failed run");
 
     m.knobs(|k| k.withhold_reflect_acks = false);
     reconnect_at(&mut h, at(145)).await;

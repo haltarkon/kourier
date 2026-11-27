@@ -28,7 +28,7 @@ fn main() {
     }
     cxx_qt::init_crate!(kourier_qt);
     let _app = QGuiApplication::new();
-    let checks: [Check; 23] = [
+    let checks: [Check; 24] = [
         (
             "timeline rows, roles and an appended message",
             timeline_rows_and_roles,
@@ -110,6 +110,10 @@ fn main() {
         (
             "an Until time that is no date is refused",
             an_until_time_that_is_no_date_is_refused,
+        ),
+        (
+            "the actions map carries saveMarkdown, row by row",
+            the_actions_map_carries_save_markdown,
         ),
         (
             "the selection lives in the model and survives a reset",
@@ -967,6 +971,31 @@ fn a_marked_name_is_escaped() {
         !plain.contains("<img") && !plain.contains("<span"),
         "{plain}"
     );
+}
+
+/// Save as Markdown (M2b): the row's `actions` map says `saveMarkdown` as the core's flag does, and the
+/// two rows of one model differ (the menu's entry reads this key, QML invents no rule).
+fn the_actions_map_carries_save_markdown() {
+    use cxx_qt_lib::{QMap, QMapPair_QString_QVariant};
+    let src = FixtureSource::new().expect("fixture");
+    let conv = src.fixture().long_chat;
+    let mut rows = src.timeline(conv);
+    assert!(rows.len() >= 2);
+    rows[0].actions.save_markdown = true;
+    rows[1].actions.save_markdown = false;
+    let mut model = qobject::new_timeline_model();
+    let mut m: Pin<&mut TimelineModel> = model.pin_mut();
+    assert!(models::set_rows(m.as_mut(), 1, rows));
+    let flag = |row: i32| {
+        timeline_data(&m, row, "actions")
+            .value::<QMap<QMapPair_QString_QVariant>>()
+            .expect("actions")
+            .get(&QString::from("saveMarkdown"))
+            .and_then(|v| v.value::<bool>())
+            .expect("the key is in the map")
+    };
+    assert!(flag(0), "a row whose flag is true says so");
+    assert!(!flag(1), "a row whose flag is false says so");
 }
 
 /// People pages P3 (F4): the `pages` role is the row's menu entries, `[{user, label}]` in the viewmodel's order,

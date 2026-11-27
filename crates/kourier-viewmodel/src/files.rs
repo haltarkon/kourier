@@ -97,6 +97,9 @@ pub struct StripFile {
     /// core cannot look inside an archive, so its verdict is false: this one counts with it
     /// ([`Self::location`] is true after every plan).
     pub archive_located: bool,
+    /// A video in Matroska or WebM, whose metadata Kourier does not read: it may still hold its location
+    /// and device data (the core's `FilesPreview::unread_metadata`, M1 Q2 a). A found location says its own words.
+    pub unread_metadata: bool,
 }
 
 crate::safe_debug!(StripFile {
@@ -618,6 +621,7 @@ impl FileStrip {
                 held: false,
                 archive: file.archive.is_some(),
                 archive_located: file.archive == Some(true),
+                unread_metadata: false,
                 path: file.path,
                 name,
             });
@@ -751,6 +755,7 @@ impl FileStrip {
             // (Nor can it look inside the archive of a folder: the packer did.)
             let located = preview.location.get(n).copied().unwrap_or(false) || file.archive_located;
             file.location = Some(located);
+            file.unread_metadata = preview.unread_metadata.get(n).copied().unwrap_or(false);
             if !located {
                 file.held = false;
             }
@@ -840,6 +845,7 @@ impl FileStrip {
                 held: false,
                 archive: archive.is_some(),
                 archive_located: archive == Some(true),
+                unread_metadata: false,
                 path,
                 name,
             });
@@ -1201,6 +1207,7 @@ impl FileStrip {
                 held: false,
                 archive: false,
                 archive_located: false,
+                unread_metadata: false,
                 path: file.path,
                 name,
             });
@@ -1436,7 +1443,12 @@ impl FileStrip {
                     },
                     stage: "",
                     progress: 0,
-                    located: refusal.is_none() && (f.located() || f.held),
+                    located: refusal.is_none()
+                        && (f.located()
+                            || f.held
+                            || (f.goes()
+                                && f.unread_metadata
+                                && self.location_reason(f).is_empty())),
                 }
             })
             .collect();
@@ -1638,14 +1650,25 @@ impl FileStrip {
     fn note(&self, f: &StripFile) -> String {
         let hard = self.rules.note(&f.name);
         // (A held file, or one "Never send" keeps, says so in its reason instead.)
-        if !f.located() || !self.location_reason(f).is_empty() {
+        if !self.location_reason(f).is_empty() {
             return hard;
         }
-        let located = trc(
-            "@info:tooltip a file that will be sent with the place it was taken still in it",
-            "Location and device data stay in this file",
-        )
-        .into_owned();
+        // A found location speaks first (T1); else a container Kourier cannot read says it may hold some (Q2 a).
+        let located = if f.located() {
+            trc(
+                "@info:tooltip a file that will be sent with the place it was taken still in it",
+                "Location and device data stay in this file",
+            )
+            .into_owned()
+        } else if f.goes() && f.unread_metadata {
+            trc(
+                "@info:tooltip a Matroska or WebM video whose metadata Kourier cannot read, so it may hold where it was made",
+                "May still hold its location and device data",
+            )
+            .into_owned()
+        } else {
+            return hard;
+        };
         if hard.is_empty() {
             located
         } else {
@@ -2058,6 +2081,7 @@ mod tests {
                 reply_unsendable: false,
             },
             location: vec![false; kinds.len()],
+            unread_metadata: vec![false; kinds.len()],
         }
     }
 
@@ -3169,6 +3193,47 @@ mod tests {
         gone.add(paths(&["a.mp4"]), false);
         assert!(gone.plan_unavailable(gone.serial()));
         assert!(gone.can_send());
+    }
+
+    const MAY_HOLD_NOTE: &str = "May still hold its location and device data";
+
+    /// M1 Q2 a: a Matroska or WebM video (nothing found, the container unread) says it may still hold its data;
+    /// a found location still wins with his words (T1); a file that is neither has no line. Mutants: the fact
+    /// ignored; the found location not winning; the line shown for a held file ("Never send" says its reason).
+    #[test]
+    fn a_video_in_a_container_kourier_cannot_read_says_it_may_hold_its_data() {
+        let mut strip = FileStrip::new();
+        strip.add(paths(&["a.mkv", "b.webm", "c.mp4", "d.mkv"]), false);
+        let kinds = [Some(Video); 4];
+        let parts: Vec<Vec<usize>> = (0..4).map(|i| vec![i]).collect();
+        let parts: Vec<&[usize]> = parts.iter().map(Vec::as_slice).collect();
+        let mut first = preview(&kinds, &[], &parts);
+        // d.mkv: a location was found anyway (a Matroska the reader learns to read later): the found one speaks.
+        first.location = vec![false, false, false, true];
+        first.unread_metadata = vec![true, true, false, true];
+        assert!(strip.apply_plan(&PlanAnswer {
+            serial: strip.serial(),
+            preview: first,
+        }));
+        let rows = strip.rows();
+        assert_eq!(rows[0].note, MAY_HOLD_NOTE);
+        assert_eq!(rows[1].note, MAY_HOLD_NOTE);
+        assert_eq!(rows[2].note, "");
+        assert_eq!(rows[3].note, LOCATED_NOTE);
+        // The line wraps, as the location notes do (the list gives such a row two lines).
+        assert!(rows[0].located && rows[1].located && rows[3].located && !rows[2].located);
+        // Held for its location, its own reason speaks instead.
+        let d = strip.files()[3].id;
+        assert_eq!(strip.hold(&[d]), 1);
+        assert_ne!(strip.rows()[3].note, MAY_HOLD_NOTE);
+        // A new plan that finds the container unproblematic (the fact false) takes the line away.
+        let mut again = preview(&kinds, &[], &parts);
+        again.location = vec![false; 4];
+        assert!(strip.apply_plan(&PlanAnswer {
+            serial: strip.serial(),
+            preview: again,
+        }));
+        assert_eq!(strip.rows()[0].note, "");
     }
 
     #[test]

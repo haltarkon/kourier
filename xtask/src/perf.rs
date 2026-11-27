@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use super::{cargo, names, qml_problems, root, run, target_dir, theme_home};
 
 const USAGE: &str = "usage: cargo xtask perf [--out <file>] [--quick] [--start] [--report-only] \
-[--idle <seconds>] [--runs <n>] [--scale <factor>] [--filters <n>] [--no-mock] [--no-build] [--keep-profile]
+[--idle <seconds>] [--runs <n>] [--scale <factor>] [--filters <n>] [--layout <name>] [--no-mock] [--no-build] [--keep-profile]
 
   --out <file>     write the report there too (default: target/perf/report.md; a --start
                    run: target/perf/report-start.md)
@@ -82,6 +82,13 @@ const USAGE: &str = "usage: cargo xtask perf [--out <file>] [--quick] [--start] 
                    anything is measured: a mix of words, alternations, \\d{3,}, an address
                    shape and Cyrillic words, half with Notify, all with Highlight. The reference
                    profile itself stays as it is; the report names the count
+  --layout <name>  start from a saved layout written into the measuring profile's preferences
+                   (`layout`, before the starts): `grid3` three chat groups (two side by side,
+                   the right one split in two rows, each showing another chat), `tabs20` one group
+                   with 21 pinned chat tabs, the last shown (20 hidden). Design 8's budgets: a
+                   further group that shows a chat at most +5 MB shown anon, 20 hidden chat tabs
+                   at most +1 MB together, a restored grid of three within the start budget. The
+                   report names the layout; an unknown name is refused
   --no-mock        skip the catch-up test on the Signal mock server
   --no-build       measure the binaries as they are in target/
   --keep-profile   reuse target/perf/profile even when the code that fills it changed
@@ -174,6 +181,24 @@ pub struct Options {
     pub scale: String,
     /// Synthetic filters stored in every run's copy of the profile (`--filters`).
     pub filters: usize,
+    /// The saved layout every start restores (`--layout`), by name (one of [`LAYOUTS`]).
+    pub layout: Option<String>,
+}
+
+/// The saved layouts `--layout` knows: name and the file's text (the saved form of `Layout::to_saved`, one
+/// line; `kourier-viewmodel`'s tests read the same files, so they cannot drift from it). The chats are
+/// conversations 1 to 21 of the reference profile (seeded in order, all with messages).
+pub const LAYOUTS: [(&str, &str); 2] = [
+    ("grid3", include_str!("../assets/perf-layout-grid3.json")),
+    ("tabs20", include_str!("../assets/perf-layout-tabs20.json")),
+];
+
+/// The text of the saved layout `name`, or `None` for an unknown name.
+pub fn layout_text(name: &str) -> Option<&'static str> {
+    LAYOUTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| text.trim())
 }
 
 impl Options {
@@ -202,6 +227,7 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
         keep_profile: false,
         scale: "1".to_owned(),
         filters: 0,
+        layout: None,
     };
     let mut idle = None;
     let mut runs = None;
@@ -227,6 +253,17 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
                     .ok()
                     .filter(|n| *n <= 1000)
                     .with_context(|| format!("bad --filters {v:?} (0 to 1000)"))?;
+            }
+            "--layout" => {
+                let v = value("--layout")?;
+                if layout_text(&v).is_none() {
+                    let known: Vec<&str> = LAYOUTS.iter().map(|(n, _)| *n).collect();
+                    bail!(
+                        "unknown --layout {v:?} (one of: {})\n{USAGE}",
+                        known.join(", ")
+                    );
+                }
+                o.layout = Some(v);
             }
             "--scale" => {
                 let v = value("--scale")?;
@@ -2250,6 +2287,36 @@ fn tray_on(profile: &Path) -> Result<()> {
     std::fs::write(&prefs, new).with_context(|| format!("write {}", prefs.display()))
 }
 
+/// The measuring profile restores a saved layout (`--layout`): the `layout` preference, first in the file like
+/// `tray` (a key after a `[table]` would belong to that table). The text is a TOML literal string (the saved form
+/// has no single quote). Chats of the layout that the profile does not hold would be dropped at the restore.
+fn layout_on(profile: &Path, text: &str) -> Result<()> {
+    let prefs = profile.join("kourier/config/kourier.toml");
+    let old = std::fs::read_to_string(&prefs).unwrap_or_default();
+    let new = prefs_with_layout(&old, text);
+    if new == old {
+        return Ok(());
+    }
+    let dir = prefs.parent().expect("a file below the profile");
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    std::fs::write(&prefs, new).with_context(|| format!("write {}", prefs.display()))
+}
+
+/// The preferences file `old` with its `layout` key set to `text` (first in the file).
+fn prefs_with_layout(old: &str, text: &str) -> String {
+    let mut new = format!("layout = '{text}'\n");
+    let is_layout = |l: &str| {
+        l.trim_start()
+            .strip_prefix("layout")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    for line in old.lines().filter(|l| !is_layout(l)) {
+        new.push_str(line);
+        new.push('\n');
+    }
+    new
+}
+
 /// The command of an app run: offscreen with the software renderer, directories of its own,
 /// desktop services on the private bus `bus`, traces on.
 fn app_command(bin: &Path, config_home: &Path, bus: &str) -> Result<Command> {
@@ -2611,6 +2678,8 @@ struct Runner {
     quick: bool,
     /// Filters stored in every copy ([`Options::filters`]).
     filters: usize,
+    /// The saved layout every start restores ([`Options::layout`]).
+    layout: Option<&'static str>,
 }
 
 impl Runner {
@@ -2623,6 +2692,9 @@ impl Runner {
         scenario: Option<&str>,
     ) -> Result<Command> {
         tray_on(profile)?;
+        if let Some(text) = self.layout {
+            layout_on(profile, text)?;
+        }
         let mut cmd = app_command(&self.bin, &self.config_home, &session.address)?;
         cmd.arg(format!("--perf-profile={}", profile.display()))
             .arg(format!("--size={WINDOW}"));
@@ -3353,6 +3425,7 @@ fn run_perf(opts: &Options, parts: &mut Parts) -> Result<i32> {
         profile,
         quick: opts.quick,
         filters: opts.filters,
+        layout: opts.layout.as_deref().and_then(layout_text),
     };
     let context = format!(
         "Measured {} on {}. Release build of this tree, offscreen (`QT_QPA_PLATFORM=offscreen`, \
@@ -3367,7 +3440,8 @@ fn run_perf(opts: &Options, parts: &mut Parts) -> Result<i32> {
             ""
         }
     ) + &scale_note(&opts.scale)
-        + &filters_note(opts.filters);
+        + &filters_note(opts.filters)
+        + &layout_note(opts.layout.as_deref());
     let cold_runs = if opts.quick || opts.start {
         1
     } else {
@@ -3448,6 +3522,16 @@ fn scale_note(scale: &str) -> String {
         String::new()
     } else {
         format!(" Display scale {scale} (`QT_SCALE_FACTOR={scale}`, `--scale`).")
+    }
+}
+
+/// The sentence of the report that names the saved layout (`Layout: grid3`); nothing without one.
+fn layout_note(layout: Option<&str>) -> String {
+    match layout {
+        None => String::new(),
+        Some(name) => format!(
+            " Layout: {name} (`--layout`, a saved layout in the profile's preferences, restored by every start)."
+        ),
     }
 }
 
@@ -3542,6 +3626,39 @@ mod tests {
         }
         assert_eq!(filters_note(0), "");
         assert!(filters_note(50).contains("filters: 50"));
+    }
+
+    #[test]
+    fn the_layout_is_an_option_and_an_unknown_name_is_refused() {
+        assert_eq!(parse_options(&args(&[])).unwrap().layout, None);
+        for name in ["grid3", "tabs20"] {
+            let o = parse_options(&args(&["--quick", "--layout", name])).unwrap();
+            assert_eq!(o.layout.as_deref(), Some(name));
+            let text = layout_text(name).expect("the file");
+            // One line of JSON that names chat tabs, and no single quote (a TOML literal string).
+            assert!(text.starts_with("{\"v\":1") && !text.contains(['\n', '\'']));
+        }
+        for bad in [&["--layout"][..], &["--layout", "grid4"], &["--layout", ""]] {
+            assert!(parse_options(&args(bad)).is_err(), "{bad:?}");
+        }
+        let e = parse_options(&args(&["--layout", "grid4"])).unwrap_err();
+        assert!(format!("{e:#}").contains("grid3, tabs20"));
+        assert_eq!(layout_note(None), "");
+        assert!(layout_note(Some("grid3")).contains("Layout: grid3"));
+    }
+
+    #[test]
+    fn the_layout_goes_first_into_the_preferences_and_replaces_an_old_one() {
+        let text = layout_text("grid3").unwrap();
+        let toml = prefs_with_layout("tray = true\nlayout-old = 1\n[ui]\nx = 1\n", text);
+        assert!(toml.starts_with(&format!(
+            "layout = '{text}'\ntray = true\nlayout-old = 1\n[ui]"
+        )));
+        // Again over its own result: one `layout` key.
+        let again = prefs_with_layout(&toml, layout_text("tabs20").unwrap());
+        assert_eq!(again.matches("layout = ").count(), 1);
+        assert!(again.contains("\"active\":20"));
+        assert!(again.starts_with(&format!("layout = '{}'\n", layout_text("tabs20").unwrap())));
     }
 
     #[test]

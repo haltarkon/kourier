@@ -12,6 +12,7 @@
 //! A text makes links by itself: bare `http://` and `https://` URLs, and addresses without a scheme
 //! by Signal Desktop's rule ([`find_urls`], its detector `Linkify.dom.tsx`), which open as `https://`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use kourier_model::text::{MENTION_PLACEHOLDER, validate_range};
@@ -510,7 +511,7 @@ const PUNCTUATION: [u32; 364] = [
 ];
 
 /// Whether `c` (not ASCII) is in [`PUNCTUATION`].
-fn is_punctuation(c: char) -> bool {
+pub(crate) fn is_punctuation(c: char) -> bool {
     let c = u32::from(c);
     let at = PUNCTUATION.partition_point(|&bound| bound < c);
     at % 2 == 1 || PUNCTUATION.get(at) == Some(&c)
@@ -773,17 +774,226 @@ fn find_bare_domains(
 
 /// Inline style flags of one segment.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Style {
-    bold: bool,
-    italic: bool,
-    strike: bool,
-    mono: bool,
-    spoiler: bool,
+pub(crate) struct Style {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) strike: bool,
+    pub(crate) mono: bool,
+    pub(crate) spoiler: bool,
+}
+
+/// One run of a text between two cuts, as [`Runs::walk`] hands it out: the ONE place that decides
+/// what a run is, a style, a link, a mention (the bubble and the Markdown file both ask it, so no
+/// second copy of the link rule can drift).
+pub(crate) struct Segment<'a> {
+    /// Where the run starts in the body, in bytes.
+    pub(crate) start: usize,
+    /// Where it ends.
+    pub(crate) end: usize,
+    /// Its styles.
+    pub(crate) style: Style,
+    /// The address of the link it lies in, unescaped ([`allowed_href`] took it).
+    pub(crate) link: Option<&'a str>,
+    /// That link is one the text holds by itself ([`find_urls`]), not a link range.
+    pub(crate) link_found: bool,
+    /// The mention it is: the run stands for [`mention_label`], not for its bytes.
+    pub(crate) mention: Option<&'a RangeKind>,
+    /// A mention outside any link is a link of its own: its entry in [`Runs::mentions`].
+    pub(crate) mention_link: Option<usize>,
+}
+
+/// What a text holds before it is cut into runs: the valid ranges, the links it holds by itself, the
+/// people its mentions name and the cuts. [`Self::walk`] goes through it without a list of runs and
+/// borrows everything: [`render_with`] runs for every row.
+pub(crate) struct Runs<'t> {
+    ranges: Vec<(usize, usize, &'t RangeKind)>,
+    autolinks: Vec<(usize, usize, String)>,
+    mention_of_range: Vec<Option<usize>>,
+    /// The people the mentions of the text name, in the order of their ranges
+    /// ([`RichText::mentions`]).
+    pub(crate) mentions: Vec<UserId>,
+    cuts: Vec<usize>,
+}
+
+impl<'t> Runs<'t> {
+    /// Reads `text` (ranges are validated here again; invalid ones are ignored); `urls` are the links
+    /// it holds by itself ([`find_urls`]).
+    pub(crate) fn new(text: &'t Text, urls: Vec<(usize, usize)>) -> Self {
+        let body = text.body.as_str();
+        let end = body.trim_end().len();
+        let ranges: Vec<(usize, usize, &RangeKind)> = text
+            .ranges
+            .iter()
+            .filter(|r| validate_range(body, r).is_ok())
+            .map(|r| {
+                let s = r.start as usize;
+                (s, s + r.len as usize, &r.kind)
+            })
+            .collect();
+
+        // Links the text holds by itself become links unless they touch an explicit link or code.
+        let mut autolinks: Vec<(usize, usize, String)> = Vec::new();
+        for (s, e) in urls {
+            let blocked = ranges.iter().any(|(rs, re, k)| {
+                matches!(k, RangeKind::Link(_) | RangeKind::Mono) && *rs < e && s < *re
+            });
+            if !blocked {
+                autolinks.push((s, e, href_of_match(&body[s..e])));
+            }
+        }
+
+        // The mentions of the text: an entry per valid mention range (not "everyone": no person).
+        let mut mentions: Vec<UserId> = Vec::new();
+        let mut mention_of_range: Vec<Option<usize>> = Vec::with_capacity(ranges.len());
+        // (One mention per placeholder: `Text::shown_mentions`, the rule the menu's pages use too.)
+        let shown = text.shown_mentions();
+        for (_, _, kind) in &ranges {
+            mention_of_range.push(match kind {
+                RangeKind::Mention(user) if shown.iter().any(|w| std::ptr::eq(&w.kind, *kind)) => {
+                    mentions.push(user.clone());
+                    Some(mentions.len() - 1)
+                }
+                _ => None,
+            });
+        }
+
+        let mut cuts: BTreeSet<usize> = BTreeSet::from([0, end]);
+        for (s, e, _) in &ranges {
+            cuts.insert((*s).min(end));
+            cuts.insert((*e).min(end));
+        }
+        for (s, e, _) in &autolinks {
+            cuts.insert((*s).min(end));
+            cuts.insert((*e).min(end));
+        }
+        Self {
+            ranges,
+            autolinks,
+            mention_of_range,
+            mentions,
+            cuts: cuts.into_iter().collect(),
+        }
+    }
+
+    /// Hands every run of the text to `visit`, in order.
+    pub(crate) fn walk<'a>(&'a self, visit: &mut impl FnMut(&Segment<'a>)) {
+        for w in self.cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a >= b {
+                continue;
+            }
+            let mut style = Style::default();
+            let mut link: Option<(usize, &str)> = None;
+            let mut mention: Option<(usize, &RangeKind)> = None;
+            for (ri, (s, e, kind)) in self.ranges.iter().enumerate() {
+                if *s > a || *e < b {
+                    continue;
+                }
+                match kind {
+                    RangeKind::Bold => style.bold = true,
+                    RangeKind::Italic => style.italic = true,
+                    RangeKind::Strike => style.strike = true,
+                    RangeKind::Mono => style.mono = true,
+                    RangeKind::Spoiler => style.spoiler = true,
+                    RangeKind::Link(url) => {
+                        // The innermost (shortest) valid link wins.
+                        if let Some(href) = allowed_href(url.trim())
+                            && link.is_none_or(|(len, _)| e - s < len)
+                        {
+                            link = Some((e - s, href));
+                        }
+                    }
+                    RangeKind::Mention(_) | RangeKind::MentionAll => mention = Some((ri, kind)),
+                }
+            }
+            let link_found = link.is_none();
+            if link.is_none() {
+                link = self
+                    .autolinks
+                    .iter()
+                    .find(|(s, e, _)| *s <= a && b <= *e)
+                    .and_then(|(s, e, url)| allowed_href(url).map(|h| (e - s, h)));
+            }
+
+            // A mention outside any link is a link of its own (P3); inside one it stays that link.
+            let mention_link = match mention {
+                Some((ri, _)) if link.is_none() => self.mention_of_range[ri],
+                _ => None,
+            };
+            visit(&Segment {
+                start: a,
+                end: b,
+                style,
+                link: link.map(|(_, href)| href),
+                link_found,
+                mention: mention.map(|(_, kind)| kind),
+                mention_link,
+            });
+        }
+    }
+}
+
+/// What a mention says after its `@`: the person's name as the UI shows it, or "everyone". The one
+/// rule, for the bubble and the Markdown file. A control character in a name becomes a space.
+pub(crate) fn mention_label(kind: &RangeKind, names: &dyn Names) -> Cow<'static, str> {
+    let name = match kind {
+        RangeKind::Mention(user) => names.display_name(user),
+        _ => return Cow::Borrowed("everyone"),
+    };
+    if name.chars().any(char::is_control) {
+        Cow::Owned(
+            name.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect(),
+        )
+    } else {
+        Cow::Owned(name)
+    }
+}
+
+/// The bidi controls open at a point of a text, by the bidi algorithm's own rules: U+202C closes the
+/// last embedding or override unless an isolate was opened after it, U+2069 closes the last isolate
+/// and all opened after it. The whole text is one paragraph for it, also over a line break: `<br/>`
+/// does not end Qt's text block. No bidi control stays open across the start of a link, or it would
+/// reorder what the address reads (an override turns even its letters around): the caller makes each
+/// one [`Self::close_all`] names U+2060, the word joiner, which draws nothing and reorders nothing,
+/// in what it writes only. The one rule for the bubble and the Markdown file.
+#[derive(Default)]
+pub(crate) struct OpenBidi {
+    /// Where each open one stands in what the caller writes, and whether it is an isolate.
+    open: Vec<(usize, bool)>,
+}
+
+impl OpenBidi {
+    /// Keeps the list up to date with `c`, which goes into what the caller writes at `at`.
+    pub(crate) fn track(&mut self, c: char, at: usize) {
+        match c {
+            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => self.open.push((at, false)),
+            '\u{2066}'..='\u{2068}' => self.open.push((at, true)),
+            '\u{202C}' if matches!(self.open.last(), Some((_, false))) => {
+                self.open.pop();
+            }
+            '\u{2069}' => {
+                if let Some(i) = self.open.iter().rposition(|(_, isolate)| *isolate) {
+                    self.open.truncate(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A link starts here: where every open one stands, and the list is empty again. (A pop further
+    /// on then closes nothing.)
+    pub(crate) fn close_all(&mut self) -> impl Iterator<Item = usize> + '_ {
+        self.open.drain(..).map(|(at, _)| at)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum Tag<'a> {
     A(&'a str),
+    /// The link a mention outside any link is: its entry in [`RichText::mentions`].
+    Mention(usize),
     B,
     I,
     S,
@@ -798,6 +1008,12 @@ impl Tag<'_> {
                 escape_into(out, href);
                 out.push_str("\">");
             }
+            Tag::Mention(i) => {
+                out.push_str("<a href=\"");
+                out.push_str(MENTION_HREF);
+                out.push_str(&i.to_string());
+                out.push_str("\">");
+            }
             Tag::B => out.push_str("<b>"),
             Tag::I => out.push_str("<i>"),
             Tag::S => out.push_str("<s>"),
@@ -807,7 +1023,7 @@ impl Tag<'_> {
 
     fn close(&self, out: &mut String) {
         out.push_str(match self {
-            Tag::A(_) => "</a>",
+            Tag::A(_) | Tag::Mention(_) => "</a>",
             Tag::B => "</b>",
             Tag::I => "</i>",
             Tag::S => "</s>",
@@ -844,42 +1060,17 @@ struct Emitter {
     pos16: u32,
     last_ws: bool,
     spoilers: Vec<Span16>,
-    /// The bidi controls open at this point of the text: where each stands in [`Self::html`], and
-    /// whether it is an isolate ([`Self::track_bidi`]).
-    open_bidi: Vec<(usize, bool)>,
+    /// The bidi controls open at this point of the text: where each stands in [`Self::html`].
+    open_bidi: OpenBidi,
 }
 
 impl Emitter {
-    /// Keeps [`Self::open_bidi`] up to date with `c`, which is about to go into the markup, by the
-    /// bidi algorithm's own rules: U+202C closes the last embedding or override unless an isolate
-    /// was opened after it, U+2069 closes the last isolate and all opened after it. The whole text
-    /// is one paragraph for it, also over a line break: `<br/>` does not end Qt's text block.
-    fn track_bidi(&mut self, c: char) {
-        match c {
-            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => {
-                self.open_bidi.push((self.html.len(), false));
-            }
-            '\u{2066}'..='\u{2068}' => self.open_bidi.push((self.html.len(), true)),
-            '\u{202C}' if matches!(self.open_bidi.last(), Some((_, false))) => {
-                self.open_bidi.pop();
-            }
-            '\u{2069}' => {
-                if let Some(at) = self.open_bidi.iter().rposition(|(_, isolate)| *isolate) {
-                    self.open_bidi.truncate(at);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// A link starts here: no bidi control stays open across it, or it would reorder what the
-    /// address reads in the bubble (an override turns even its letters around). In the markup only,
-    /// each open one becomes U+2060, the word joiner: it draws nothing and reorders nothing, and it
-    /// has the same length in UTF-8 and in UTF-16, so [`Self::pos16`], the spoilers, `plain` and the
+    /// A link starts here ([`OpenBidi`]). In the markup only, each open one becomes U+2060: it has
+    /// the same length in UTF-8 and in UTF-16, so [`Self::pos16`], the spoilers, `plain` and the
     /// copy of the text are what they would be anyway, and so is every offset into the document.
-    /// (A selection dragged over it copies the word joiner. A pop further on then closes nothing.)
+    /// (A selection dragged over it copies the word joiner.)
     fn close_open_bidi(&mut self) {
-        for (at, _) in self.open_bidi.drain(..) {
+        for at in self.open_bidi.close_all() {
             self.html
                 .replace_range(at..at + '\u{2060}'.len_utf8(), "\u{2060}");
         }
@@ -915,7 +1106,7 @@ impl Emitter {
             }
             c if c.is_control() || c == MENTION_PLACEHOLDER => {}
             c => {
-                self.track_bidi(c);
+                self.open_bidi.track(c, self.html.len());
                 let mut buf = [0u8; 4];
                 escape_into(&mut self.html, c.encode_utf8(&mut buf));
                 self.plain.push(c);
@@ -956,56 +1147,8 @@ pub fn render(text: &Text, names: &dyn Names) -> RichText {
 pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usize)>) -> RichText {
     let body = text.body.as_str();
     let end = body.trim_end().len();
-    let ranges: Vec<(usize, usize, &RangeKind)> = text
-        .ranges
-        .iter()
-        .filter(|r| validate_range(body, r).is_ok())
-        .map(|r| {
-            let s = r.start as usize;
-            (s, s + r.len as usize, &r.kind)
-        })
-        .collect();
-
-    // Links the text holds by itself become links unless they touch an explicit link or code.
-    let mut autolinks: Vec<(usize, usize, String)> = Vec::new();
-    for (s, e) in urls {
-        let blocked = ranges.iter().any(|(rs, re, k)| {
-            matches!(k, RangeKind::Link(_) | RangeKind::Mono) && *rs < e && s < *re
-        });
-        if !blocked {
-            autolinks.push((s, e, href_of_match(&body[s..e])));
-        }
-    }
-
-    // The mentions of the text: an entry per valid mention range (not "everyone": no person).
-    let mut mentions: Vec<UserId> = Vec::new();
-    let mut mention_of_range: Vec<Option<usize>> = Vec::with_capacity(ranges.len());
-    // (One mention per placeholder: `Text::shown_mentions`, the rule the menu's pages use too.)
-    let shown = text.shown_mentions();
-    for (_, _, kind) in &ranges {
-        mention_of_range.push(match kind {
-            RangeKind::Mention(user) if shown.iter().any(|w| std::ptr::eq(&w.kind, *kind)) => {
-                mentions.push(user.clone());
-                Some(mentions.len() - 1)
-            }
-            _ => None,
-        });
-    }
-    let mention_hrefs: Vec<String> = (0..mentions.len())
-        .map(|i| format!("{MENTION_HREF}{i}"))
-        .collect();
-    let mut mention_spoilers = vec![false; mentions.len()];
-
-    let mut cuts: BTreeSet<usize> = BTreeSet::from([0, end]);
-    for (s, e, _) in &ranges {
-        cuts.insert((*s).min(end));
-        cuts.insert((*e).min(end));
-    }
-    for (s, e, _) in &autolinks {
-        cuts.insert((*s).min(end));
-        cuts.insert((*e).min(end));
-    }
-    let cuts: Vec<usize> = cuts.into_iter().collect();
+    let runs = Runs::new(text, urls);
+    let mut mention_spoilers = vec![false; runs.mentions.len()];
 
     let mut em = Emitter {
         html: String::with_capacity(body.len() + 16),
@@ -1013,49 +1156,14 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         pos16: 0,
         last_ws: true,
         spoilers: Vec::new(),
-        open_bidi: Vec::new(),
+        open_bidi: OpenBidi::default(),
     };
     let mut open: Vec<Tag<'_>> = Vec::new();
     let mut links: Vec<String> = Vec::new();
     let mut spoiled: Vec<String> = Vec::new();
-    for w in cuts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if a >= b {
-            continue;
-        }
-        let mut style = Style::default();
-        let mut link: Option<(usize, &str)> = None;
-        let mut mention: Option<(usize, &RangeKind)> = None;
-        for (ri, (s, e, kind)) in ranges.iter().enumerate() {
-            if *s > a || *e < b {
-                continue;
-            }
-            match kind {
-                RangeKind::Bold => style.bold = true,
-                RangeKind::Italic => style.italic = true,
-                RangeKind::Strike => style.strike = true,
-                RangeKind::Mono => style.mono = true,
-                RangeKind::Spoiler => style.spoiler = true,
-                RangeKind::Link(url) => {
-                    // The innermost (shortest) valid link wins.
-                    if let Some(href) = allowed_href(url.trim())
-                        && link.is_none_or(|(len, _)| e - s < len)
-                    {
-                        link = Some((e - s, href));
-                    }
-                }
-                RangeKind::Mention(_) | RangeKind::MentionAll => mention = Some((ri, kind)),
-            }
-        }
-        if link.is_none() {
-            link = autolinks
-                .iter()
-                .find(|(s, e, _)| *s <= a && b <= *e)
-                .and_then(|(s, e, url)| allowed_href(url).map(|h| (e - s, h)));
-        }
-
-        if let Some((_, href)) = link {
-            let list = if style.spoiler {
+    runs.walk(&mut |seg| {
+        if let Some(href) = seg.link {
+            let list = if seg.style.spoiler {
                 &mut spoiled
             } else {
                 &mut links
@@ -1065,27 +1173,22 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
             }
         }
 
-        // A mention outside any link is a link of its own (P3); inside one it stays that link.
-        let mention_link = match mention {
-            Some((ri, _)) if link.is_none() => mention_of_range[ri],
-            _ => None,
-        };
         let mut want: Vec<Tag<'_>> = Vec::with_capacity(5);
-        if let Some((_, href)) = link {
+        if let Some(href) = seg.link {
             want.push(Tag::A(href));
-        } else if let Some(mi) = mention_link {
-            want.push(Tag::A(&mention_hrefs[mi]));
+        } else if let Some(mi) = seg.mention_link {
+            want.push(Tag::Mention(mi));
         }
-        if style.bold || mention.is_some() {
+        if seg.style.bold || seg.mention.is_some() {
             want.push(Tag::B);
         }
-        if style.italic {
+        if seg.style.italic {
             want.push(Tag::I);
         }
-        if style.strike {
+        if seg.style.strike {
             want.push(Tag::S);
         }
-        if style.mono {
+        if seg.style.mono {
             want.push(Tag::Code);
         }
         let keep = open.iter().zip(&want).take_while(|(o, w)| o == w).count();
@@ -1096,7 +1199,7 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         }
         for tag in &want[keep..] {
             // (A mention's link is no address; it stays as the text around it draws it.)
-            if matches!(tag, Tag::A(href) if !href.starts_with(MENTION_HREF)) {
+            if matches!(tag, Tag::A(_)) {
                 em.close_open_bidi();
             }
             tag.open(&mut em.html);
@@ -1104,37 +1207,29 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         }
 
         let start16 = em.pos16;
-        match mention {
-            Some((_, kind)) => {
-                let name = match kind {
-                    RangeKind::Mention(user) => names.display_name(user),
-                    _ => "everyone".to_owned(),
-                };
-                let label: String = name
-                    .chars()
-                    .map(|c| if c.is_control() { ' ' } else { c })
-                    .collect();
-                em.push_str(&format!("@{label}"));
+        match seg.mention {
+            Some(kind) => {
+                em.push_char('@', None);
+                em.push_str(&mention_label(kind, names));
             }
             None => {
-                let seg = &body[a..b];
-                let mut chars = seg.chars().peekable();
+                let mut chars = body[seg.start..seg.end].chars().peekable();
                 while let Some(c) = chars.next() {
                     let next = chars
                         .peek()
                         .copied()
-                        .or_else(|| body[b..end].chars().next());
+                        .or_else(|| body[seg.end..end].chars().next());
                     em.push_char(c, next);
                 }
             }
         }
-        if style.spoiler {
+        if seg.style.spoiler {
             em.mark_spoiler(start16);
-            if let Some(mi) = mention_link {
+            if let Some(mi) = seg.mention_link {
                 mention_spoilers[mi] = true;
             }
         }
-    }
+    });
     while let Some(tag) = open.pop() {
         tag.close(&mut em.html);
     }
@@ -1150,7 +1245,7 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         more_words: 0,
         whole: String::new(),
         links,
-        mentions,
+        mentions: runs.mentions,
         mention_spoilers,
         marks: Vec::new(),
     }

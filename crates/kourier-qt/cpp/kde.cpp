@@ -64,6 +64,14 @@ bool hasInstalledIcon(const QString& name) {
 
 void applyDefaults(const QString& iconName) {
     KirigamiAppDefaults::apply(qGuiApp);
+    // The action icons Kourier draws itself (`kourier-reply`, …; `Icons.qml`) are asked by name, so
+    // an icon theme that has the name wins. They are resources at `:/icons/breeze/actions/16` and
+    // `/22`, which the icon loaders read as one more folder of the Breeze theme: under Breeze, and
+    // under every theme that inherits it, each size gets its own drawing, recoloured with the
+    // colour scheme like Breeze's own. Any other theme (and Qt without KDE's platform theme)
+    // finds the 16 px drawings here, in the fallback path, which holds one file for every size.
+    QIcon::setFallbackSearchPaths(QIcon::fallbackSearchPaths()
+        << QStringLiteral(":/icons/breeze/actions/16"));
     if (!iconName.isEmpty()) {
         QGuiApplication::setWindowIcon(QIcon::fromTheme(iconName));
     }

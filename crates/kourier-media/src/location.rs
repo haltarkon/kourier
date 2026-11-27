@@ -486,7 +486,7 @@ pub(crate) fn xmp_box(src: &mut dyn Bytes, b: &bmff::BoxHeader) -> Result<bool, 
 
 /// The types an ISO-BMFF file can start with: `ftyp`, and the boxes QuickTime files start with
 /// when they have none (critic F12: a read-only look does not refuse them).
-const ISO_FIRST: [&[u8; 4]; 7] = [
+pub(crate) const ISO_FIRST: [&[u8; 4]; 7] = [
     b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot",
 ];
 

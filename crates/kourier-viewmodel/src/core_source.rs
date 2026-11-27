@@ -95,6 +95,9 @@ pub const MODEL_SAVE: u32 = 17;
 pub const MODEL_READ_AHEAD: u32 = 18;
 /// Token model id of a copy action's person.
 pub const MODEL_COPY: u32 = 19;
+/// Query model id of Save as Markdown of the selection (its own, so Copy as Text and it never cancel
+/// each other's answers).
+pub const MODEL_MARKDOWN: u32 = 24;
 /// Query model id of the saved RegExp filters (after `MODEL_SEARCH` 20).
 pub const MODEL_FILTERS: u32 = 21;
 pub use media_slots::MODEL_CHAT_MEDIA;
@@ -128,6 +131,7 @@ const _: () = {
         MODEL_FILTERS,
         MODEL_EXPORT,
         MODEL_FORWARD,
+        MODEL_MARKDOWN,
     ];
     let mut i = 0;
     while i < ids.len() {
@@ -245,6 +249,8 @@ pub struct Changes {
     pub person: bool,
     /// A copy action is answered ([`UiSource::take_copy`]).
     pub copy: bool,
+    /// Save as Markdown of the selection is answered ([`UiSource::take_markdown_selected`]).
+    pub markdown_selected: bool,
     /// The export flow has something to tell ([`UiSource::take_export`]).
     pub export: bool,
     /// The forward flow has something to tell ([`UiSource::take_forward`]).
@@ -278,14 +284,19 @@ pub struct Changes {
     /// search started or ended, or a list read changed which hits may show (a chat that turned
     /// protected or left the list takes its hits off at once).
     pub search: bool,
-    /// What changed in the pane that is NOT in hand (split view): the front-end refreshes
-    /// that pane's models inside a visit of it ([`UiSource::visit_pane`]).
-    pub side: PaneChanges,
-    /// The split's shape or the active pane changed (a pane opened, closed, activated, or the
+    /// What changed in the panes that are NOT in hand, by SLOT: the front-end refreshes
+    /// that pane's models inside a visit of it ([`UiSource::visit_pane`]). The entry of the
+    /// slot in hand stays NONE (its flags are the top-level ones).
+    pub panes: [PaneChanges; MAX_PANES],
+    /// The arrangement of the panes changed (a pane opened, closed, focused, swapped, or the
     /// split collapsed): the front-end reads [`UiSource::side_open`] and
-    /// [`UiSource::active_pane`] again and refreshes both panes.
+    /// [`UiSource::active_pane`] again and refreshes the panes.
     pub pane: bool,
 }
+
+/// The most panes the viewmodel holds: the layout's most groups (a pane has a slot, a group
+/// keeps its slot).
+pub const MAX_PANES: usize = crate::layout::MAX_GROUPS;
 
 /// The per-pane part of [`Changes`] for the pane that is not in hand: the flags of the same
 /// names, and `switch_to` (the parked pane's chat was merged into this one).
@@ -362,6 +373,7 @@ impl Changes {
         revisions: false,
         person: false,
         copy: false,
+        markdown_selected: false,
         export: false,
         forward: false,
         group: false,
@@ -374,15 +386,15 @@ impl Changes {
         account_notice: true,
         told: false,
         search: true,
-        side: PaneChanges::NONE,
+        panes: [PaneChanges::NONE; MAX_PANES],
         pane: false,
     };
 
     /// The per-pane flags (timeline, header, waits, uploads, jump, draft, switch_to) of
-    /// `self` moved to [`Changes::side`]: what a visit of the pane that is not in hand found
+    /// `self` moved to [`Changes::panes`]`[slot]`: what a visit of the pane in `slot` found
     /// out is about THAT pane; the global flags (notice, accounts, …) stay.
     #[must_use]
-    pub fn moved_to_side(mut self) -> Self {
+    pub fn moved_to(mut self, slot: u8) -> Self {
         let moved = PaneChanges {
             timeline: std::mem::take(&mut self.timeline),
             header: std::mem::take(&mut self.header),
@@ -392,8 +404,13 @@ impl Changes {
             draft: std::mem::take(&mut self.draft),
             switch_to: self.switch_to.take(),
         };
-        self.side.merge(moved);
+        self.panes[usize::from(slot).min(MAX_PANES - 1)].merge(moved);
         self
+    }
+
+    /// Whether any pane that is not in hand changed.
+    pub fn panes_any(&self) -> bool {
+        self.panes.iter().any(PaneChanges::any)
     }
 
     /// Whether anything changed.
@@ -417,6 +434,7 @@ impl Changes {
             || self.revisions
             || self.person
             || self.copy
+            || self.markdown_selected
             || self.export
             || self.forward
             || self.group
@@ -428,7 +446,7 @@ impl Changes {
             || self.transfer
             || self.told
             || self.search
-            || self.side.any()
+            || self.panes_any()
             || self.pane
     }
 
@@ -450,6 +468,7 @@ impl Changes {
         self.revisions |= other.revisions;
         self.person |= other.person;
         self.copy |= other.copy;
+        self.markdown_selected |= other.markdown_selected;
         self.export |= other.export;
         self.forward |= other.forward;
         self.group |= other.group;
@@ -463,7 +482,9 @@ impl Changes {
         self.told |= other.told;
         self.search |= other.search;
         self.pane |= other.pane;
-        self.side.merge(other.side);
+        for (mine, theirs) in self.panes.iter_mut().zip(other.panes) {
+            mine.merge(theirs);
+        }
         if other.switch_to.is_some() {
             self.switch_to = other.switch_to;
         }
@@ -878,7 +899,7 @@ pub struct CoreSource {
     marks: std::cell::RefCell<MarkCache>,
     focused: bool,
     chat_visible: bool,
-    presence_sent: Option<(bool, Option<ConversationId>, Option<ConversationId>)>,
+    presence_sent: Option<(bool, Option<ConversationId>, Vec<ConversationId>)>,
     last_marked: Option<(ConversationId, MessageId)>,
     /// Clicks whose notice waits for the list to show the change ([`Awaited`]).
     awaited: Vec<Awaited>,
@@ -967,6 +988,12 @@ pub struct CoreSource {
     forward: forwarding::Forward,
     copy_generation: u64,
     copy_answer: Option<crate::person::CopyUpdate>,
+    /// Save as Markdown of the selection, asked last (L2: a counter and a slot of its own, not the
+    /// copy actions'): its generation, the chat and the messages. An older ask's answer is dropped.
+    markdown_asked: Option<(u64, ConversationId, Vec<MessageId>)>,
+    markdown_generation: u64,
+    /// The answer of the last Save as Markdown of the selection, until it is taken.
+    markdown_answer: Option<crate::source::SelectionMarkdown>,
     /// The person the details panel shows, as asked (the canonical id once an answer named it).
     person_shown: Option<(AccountId, UserId)>,
     /// The chat the person's page was opened from (the open chat): the page ends with it, and a
@@ -1026,20 +1053,28 @@ pub struct CoreSource {
     /// outcome told live in between may have a higher number than ones only the replay brings.
     logout_seen: std::collections::BTreeSet<u64>,
 
-    // Split view (`split.rs`): the pane that is NOT in hand. With `side == None` nothing of it
-    // runs and every line behaves as before the split existed.
-    /// The pane not in hand (its per-open-chat fields, see [`split::PaneState`]).
-    side: Option<Box<split::PaneState>>,
-    /// Which pane (0 left, 1 right) the fields of this struct hold now.
+    // Panes (`panes.rs`): the panes that are NOT in hand. With `parked` empty nothing of it
+    // runs and every line behaves as before panes existed.
+    /// The panes not in hand (their per-open-chat fields, see [`panes::PaneState`]), each with
+    /// its slot; slots are unique and never `here`.
+    parked: Vec<panes::PaneState>,
+    /// The SLOT of the pane whose fields this struct holds now.
     here: u8,
-    /// The in-hand fields are only borrowed from the inactive pane ([`CoreSource::visit_pane`]):
-    /// no mark-read, no presence, no typing.
-    visiting: bool,
+    /// The in-hand fields are only borrowed from another pane ([`CoreSource::visit_pane`]):
+    /// the HOME slot to bring back. No mark-read, no presence, no typing meanwhile.
+    visiting: Option<u8>,
+    /// The focused group shows a chat (false: Settings, a viewer: [`CoreSource::focus_pane`]
+    /// with `None`): the pane in hand stays in hand, nothing marks read, presence `visible`
+    /// is `None`.
+    chat_focused: bool,
     /// `on_event` runs for the pane in hand inside [`CoreSource::on_split_event`].
     in_event: bool,
-    /// The front-end says the pane not in hand is on screen (a window too narrow for two chats
-    /// hides it): it counts for the notification rule only.
-    side_shown: bool,
+    /// The slots on screen ([`CoreSource::set_shown_slots`]): their chats count for the
+    /// notification rule only.
+    shown_slots: Vec<u8>,
+    /// The two-pane Qt layer's `set_side_shown(true)`: every slot is shown, also a pane made
+    /// later (L3 removes it with the wrapper).
+    shown_all: bool,
     /// How many panes were made: the base of a new pane's query generations.
     pane_epoch: u64,
 }
@@ -1233,6 +1268,9 @@ impl CoreSource {
             forward: Default::default(),
             copy_generation: 0,
             copy_answer: None,
+            markdown_asked: None,
+            markdown_generation: 0,
+            markdown_answer: None,
             safety_q: QueryTracker::new(MODEL_SAFETY),
             safety_shown: None,
             safety_sent: HashMap::new(),
@@ -1266,11 +1304,13 @@ impl CoreSource {
             action_asked: None,
             logout_notices: Vec::new(),
             logout_seen: std::collections::BTreeSet::new(),
-            side: None,
+            parked: Vec::new(),
             here: 0,
-            visiting: false,
+            visiting: None,
+            chat_focused: true,
             in_event: false,
-            side_shown: false,
+            shown_slots: Vec::new(),
+            shown_all: false,
             pane_epoch: 0,
         }
     }
@@ -1667,11 +1707,11 @@ impl CoreSource {
         result: &Result<QueryData, std::sync::Arc<kourier_core::facade::CoreError>>,
     ) -> Changes {
         // An answer to the pane that is not in hand is handled inside a visit of it.
-        if self.parked_issued(token) {
-            self.begin_visit();
+        if let Some(slot) = self.parked_slot_of(token) {
+            self.begin_visit(slot);
             let ch = self.on_query_result(token, result);
             self.end_visit();
-            return ch.moved_to_side();
+            return ch.moved_to(slot);
         }
         let mut ch = Changes::default();
         match token.model {
@@ -2038,6 +2078,31 @@ impl CoreSource {
                         },
                     });
                     ch.copy = true;
+                }
+            }
+            MODEL_MARKDOWN => {
+                if let Some((generation, conv, ids)) = self.markdown_asked.take() {
+                    if generation != token.generation {
+                        // An older ask's answer: the newer one still waits.
+                        self.markdown_asked = Some((generation, conv, ids));
+                    } else if self.open != Some(conv) {
+                        // L3: the chat is no longer the open one: the file would carry another
+                        // chat's name and verdict. Nothing is answered.
+                    } else {
+                        // The writer runs here, on the Qt thread; a panic in it is a failed read, never
+                        // an unwind into C++.
+                        let answer = match result {
+                            Ok(QueryData::MessagesByIds(page)) if page.conv == conv => {
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    self.selected_markdown(&page.rows, conv, ids)
+                                }))
+                                .unwrap_or(crate::source::SelectionMarkdown::Failed)
+                            }
+                            _ => crate::source::SelectionMarkdown::Failed,
+                        };
+                        self.markdown_answer = Some(answer);
+                        ch.markdown_selected = true;
+                    }
                 }
             }
             MODEL_SAFETY => {
@@ -2658,7 +2723,7 @@ impl CoreSource {
     /// messages and has an incoming message not marked yet.
     fn maybe_mark_read(&mut self) {
         // Only the active pane marks read: a visit borrows the inactive one.
-        if self.visiting {
+        if self.visiting.is_some() || !self.chat_focused {
             return;
         }
         let Some(conv) = self.open else { return };
@@ -2782,24 +2847,22 @@ impl CoreSource {
 
     fn send_presence(&mut self) {
         // A visit borrows the inactive pane: what it says is not what the window shows.
-        if self.visiting {
+        if self.visiting.is_some() {
             return;
         }
-        let visible = if self.chat_visible { self.open } else { None };
-        // The chat of the pane not in hand counts for the notification rule only, and only
-        // while the front-end shows that pane.
-        let beside = if self.chat_visible && self.side_shown {
-            self.side.as_ref().and_then(|s| s.open)
+        let visible = if self.chat_visible && self.chat_focused {
+            self.open
         } else {
             None
         };
-        let now = (self.focused, visible, beside);
-        if self.presence_sent != Some(now) {
-            self.presence_sent = Some(now);
+        let shown = self.shown_chats(visible);
+        let now = (self.focused, visible, shown);
+        if self.presence_sent.as_ref() != Some(&now) {
+            self.presence_sent = Some(now.clone());
             self.send(UiCommand::SetPresence {
                 focused: self.focused,
                 visible,
-                beside,
+                shown: now.2,
             });
         }
     }
@@ -2809,7 +2872,7 @@ impl CoreSource {
             return Changes::default();
         }
         // (A visit borrows the inactive pane: its close leaves what is the active pane's alone.)
-        if !self.visiting
+        if self.visiting.is_none()
             && let Some((conv, _)) = self.typing_sent.take()
         {
             self.send(UiCommand::SetTyping { conv, on: false });
@@ -2839,7 +2902,7 @@ impl CoreSource {
         self.downloads.clear();
         self.send_phases.clear();
         self.uploads.clear();
-        if !self.visiting {
+        if self.visiting.is_none() {
             self.revisions_shown = None;
         }
         self.send_presence();
@@ -3971,11 +4034,11 @@ impl CoreSource {
     /// As [`Self::open_mute_end`] for any shown chat (the pane not in hand too).
     fn mute_end_of(&self, conv: ConversationId) -> Option<i64> {
         let row = self.row_of(conv).or_else(|| {
-            self.side
-                .as_ref()
-                .and_then(|s| s.detail.as_ref())
+            self.parked
+                .iter()
+                .filter_map(|s| s.detail.as_ref())
                 .map(|d| &d.row)
-                .filter(|r| r.id == conv)
+                .find(|r| r.id == conv)
         })?;
         [row.muted_until, row.local_muted_until]
             .into_iter()
@@ -4674,6 +4737,93 @@ impl CoreSource {
         crate::selection::copy_text(&built, &time)
     }
 
+    /// The file of Save as Markdown of the selection for the core rows `rows`: the rows the
+    /// timeline would build, written by [`crate::markdown::write_selection`] from each message's
+    /// own text, named by the chat and the oldest message ([`crate::save_name::selection_markdown_name`]).
+    /// A disappearing message is left out and counted in one line on top ([`crate::markdown::with_left_out`]).
+    fn selected_markdown(
+        &self,
+        rows: &[CoreMessage],
+        conv: ConversationId,
+        ids: Vec<MessageId>,
+    ) -> crate::source::SelectionMarkdown {
+        use crate::source::SelectionMarkdown;
+        let time = self.time();
+        // Review R-M2 H1, his answer "One-line notice": a disappearing message stays out of the file
+        // whole and one line on top counts them. Export's order (the core's `actions.rs`,
+        // `export_verdict`): a deleted one is its placeholder, a view-once one its note (below).
+        let left_out = |r: &CoreMessage| r.expiry.is_some() && r.deleted.is_none() && !r.view_once;
+        let disappearing = rows.iter().filter(|r| left_out(r)).count();
+        let rows: Vec<CoreMessage> = rows.iter().filter(|r| !left_out(r)).cloned().collect();
+        let built = self.rows_of(&rows, None, false, &ReadMore::default(), &time);
+        let mut texts: HashMap<MessageId, &kourier_model::Text> = HashMap::new();
+        let mut notes: HashMap<MessageId, crate::markdown::Note> = HashMap::new();
+        let mut names = NameMap::new();
+        for r in &rows {
+            let text = match &r.body {
+                Body::Text(t) => Some(t),
+                Body::Media {
+                    caption: Some(t), ..
+                } => Some(t),
+                _ => None,
+            };
+            let Some(text) = text.filter(|_| r.deleted.is_none()) else {
+                continue;
+            };
+            // H1: a view-once message's caption never reaches the file (Export Selected and the
+            // message menu refuse such a message the same way).
+            if r.view_once {
+                notes.insert(r.id, crate::markdown::Note::ViewOnce);
+                continue;
+            }
+            // L7: the rest of a long text that is not joined yet: the cut text is written, and says so.
+            if matches!(&r.body, Body::Media { attachments, .. } if attachments.iter().any(|a| a.long_text))
+            {
+                notes.insert(r.id, crate::markdown::Note::Unjoined);
+            }
+            for range in text.shown_mentions() {
+                if let kourier_model::RangeKind::Mention(user) = &range.kind {
+                    names.insert(user.clone(), self.names.display_name(user));
+                }
+            }
+            texts.insert(r.id, text);
+        }
+        let written = crate::markdown::with_left_out(
+            crate::markdown::write_selection(&built, &texts, &notes, &names, &time),
+            u32::try_from(disappearing).unwrap_or(u32::MAX),
+            &names,
+        );
+        let oldest = built
+            .iter()
+            .rev()
+            .find(|r| {
+                matches!(
+                    r.kind,
+                    timeline::RowKind::Message | timeline::RowKind::System
+                )
+            })
+            .map(|r| r.sent_at);
+        let (Some(oldest), false) = (oldest, written.text.is_empty()) else {
+            return SelectionMarkdown::Empty;
+        };
+        let chat = self
+            .open
+            .and_then(|open| self.row_of(open))
+            .map(conversation_title)
+            .unwrap_or_default();
+        SelectionMarkdown::Ready {
+            conv,
+            ids,
+            name: kourier_model::Redacted::new(crate::save_name::selection_markdown_name(
+                &chat,
+                oldest,
+                self.calendar.as_ref(),
+            )),
+            text: kourier_model::Redacted::new(written.text),
+            lost_styles: written.lost_styles,
+        }
+    }
+
     /// The bytes reported for `attachment`, while its message's attempt uploads.
     fn upload_bytes(&self, attachment: AttachmentId) -> Option<(u64, u64)> {
         self.uploads.get(&attachment).map(|u| (u.done, u.total))
@@ -4991,6 +5141,7 @@ fn row_actions(a: &MessageActions) -> RowActions {
         retry: a.retry,
         ask_attachments: !a.ask_attachments.is_empty(),
         save_attachments: !a.save_attachments.is_empty(),
+        save_markdown: a.save_markdown,
         show_sender: a.show_sender,
         show_people: !a.show_people.is_empty(),
         forward: a.forward,
@@ -5734,6 +5885,28 @@ impl UiSource for CoreSource {
         rows
     }
 
+    fn chat_account(&self, id: ConversationId) -> Option<AccountId> {
+        self.list.iter().find(|c| c.id == id).map(|c| c.account)
+    }
+
+    fn tab_rows(&self, ids: &[ConversationId]) -> Vec<Option<crate::layout::TabFacts>> {
+        let time = self.time();
+        let table = self.account_table(&Hidden::default(), false);
+        ids.iter()
+            .map(|id| {
+                let c = self.list.iter().find(|c| c.id == *id)?;
+                let mut row = self.conversation_row(c, &time);
+                table.decorate(&mut row);
+                Some(crate::layout::TabFacts {
+                    title: row.title,
+                    avatar_url: row.avatar_url,
+                    tint: row.tint,
+                    unread: row.unread,
+                })
+            })
+            .collect()
+    }
+
     fn archived_count(&self, filter: &ConversationFilter) -> u32 {
         let hidden = self.resolve_hidden(filter);
         let n = self
@@ -6286,6 +6459,23 @@ impl UiSource for CoreSource {
         self.copy_answer.take()
     }
 
+    fn markdown_selected(&mut self, conv: ConversationId, ids: Vec<MessageId>) -> Changes {
+        self.markdown_generation += 1;
+        self.markdown_asked = Some((self.markdown_generation, conv, ids.clone()));
+        self.send(UiCommand::Query {
+            token: QueryToken {
+                model: MODEL_MARKDOWN,
+                generation: self.markdown_generation,
+            },
+            query: Query::MessagesByIds { conv, ids },
+        });
+        Changes::default()
+    }
+
+    fn take_markdown_selected(&mut self) -> Option<crate::source::SelectionMarkdown> {
+        self.markdown_answer.take()
+    }
+
     fn export_plan(&mut self, conv: ConversationId, ids: Vec<MessageId>) -> Changes {
         self.export_plan_now(conv, ids)
     }
@@ -6793,45 +6983,16 @@ impl UiSource for CoreSource {
     }
 
     fn open_at(&mut self, id: ConversationId, message: MessageId) -> Changes {
-        if !self.visiting && self.side.as_ref().is_some_and(|s| s.open == Some(id)) {
-            let mut ch = self.activate_pane(self.here ^ 1);
-            ch.merge(self.open_at(id, message));
+        // A chat another pane shows is never opened again: that pane gets the focus.
+        if self.visiting.is_none()
+            && let Some(slot) = self.pane_of(id)
+            && slot != self.here
+        {
+            let mut ch = self.focus_pane(Some(slot));
+            ch.merge(self.open_at_here(id, message));
             return ch;
         }
-        if self.open == Some(id) {
-            if self.window.loaded {
-                // L1: a loaded row is shown at once; else the window moves around it.
-                let ch = self.jump_to(message);
-                if ch.jump.is_none() {
-                    self.around_hit = Some(message);
-                }
-                return ch;
-            }
-            // The chat was opened a moment ago and its first page is still on its way: the
-            // window around the hit takes its place, so no page at the newest messages lands
-            // first and marks the chat read (B1). Nothing of that page is shown yet.
-            self.timeline_q.reset();
-            self.fetching = None;
-            self.want_reload = false;
-            self.want_newest = false;
-            self.want_around = Some(message);
-            self.around_hit = Some(message);
-            self.pump_timeline();
-            return Changes::default();
-        }
-        let mut ch = self.close();
-        self.open = Some(id);
-        // BEFORE the first page: the window opens around the hit and never at the newest
-        // messages first (B1: that page would mark the chat read and send read receipts for
-        // messages he has not seen; `maybe_mark_read` marks nothing while `has_newer`).
-        self.want_around = Some(message);
-        self.around_hit = Some(message);
-        self.request_detail();
-        self.pump_timeline();
-        self.send_presence();
-        ch.timeline = true;
-        ch.header = true;
-        ch
+        self.open_at_here(id, message)
     }
 
     fn search_messages(&mut self, text: &str, chat: Option<ConversationId>) -> Changes {
@@ -6872,13 +7033,10 @@ impl UiSource for CoreSource {
     }
 
     fn flags_deadline(&self) -> Option<Instant> {
-        [
-            self.flags_deadline,
-            self.side.as_ref().and_then(|s| s.flags_deadline),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        std::iter::once(self.flags_deadline)
+            .chain(self.parked.iter().map(|s| s.flags_deadline))
+            .flatten()
+            .min()
     }
 
     fn timeline_fetches(&self) -> Vec<&'static str> {
@@ -6899,9 +7057,10 @@ impl UiSource for CoreSource {
             // (The hits of a search: an answer on its way, or a read again waiting for its time.)
             + usize::from(self.search.pending())
             + self
-                .side
-                .as_ref()
-                .map_or(0, |s| usize::from(s.detail_q.pending()) + usize::from(s.timeline_q.pending()))
+                .parked
+                .iter()
+                .map(|s| usize::from(s.detail_q.pending()) + usize::from(s.timeline_q.pending()))
+                .sum::<usize>()
     }
 
     fn refresh_flags(&mut self) -> Changes {
@@ -6910,16 +7069,20 @@ impl UiSource for CoreSource {
             self.flags_deadline = None;
             self.reload_timeline();
         }
-        if !self.visiting
-            && self
-                .side
-                .as_ref()
-                .is_some_and(|s| s.flags_deadline.is_some_and(|at| at <= Instant::now()))
-        {
-            self.begin_visit();
-            self.flags_deadline = None;
-            self.reload_timeline();
-            self.end_visit();
+        if self.visiting.is_none() {
+            let due: Vec<u8> = self
+                .parked
+                .iter()
+                .filter(|s| s.flags_deadline.is_some_and(|at| at <= Instant::now()))
+                .map(|s| s.slot)
+                .collect();
+            for slot in due {
+                if self.begin_visit(slot) {
+                    self.flags_deadline = None;
+                    self.reload_timeline();
+                    self.end_visit();
+                }
+            }
         }
         Changes::default()
     }
@@ -7165,18 +7328,69 @@ impl UiSource for CoreSource {
         std::mem::take(&mut self.save_answers)
     }
 
+    fn markdown_name(&self, id: MessageId) -> Option<String> {
+        let row = self
+            .loaded_row(Some(id))
+            .filter(|r| r.actions.save_markdown)?;
+        let conv = self.open.and_then(|open| self.row_of(open))?;
+        let sender = if row.origin != OriginKind::Remote {
+            self.accounts
+                .iter()
+                .find(|a| a.id == conv.account)
+                .map(Self::account_label)
+                .unwrap_or_default()
+        } else {
+            row.author
+                .as_ref()
+                .map(|user| self.names.display_name(user))
+                .unwrap_or_default()
+        };
+        Some(crate::save_name::markdown_name(
+            &crate::save_name::MarkdownFacts {
+                chat: &conversation_title(conv),
+                direct: conv.kind == ConvKind::Direct,
+                sender: &sender,
+                sent_at_ms: row.sent_at,
+            },
+            self.calendar.as_ref(),
+        ))
+    }
+
+    fn markdown_job(&self, id: MessageId) -> Option<crate::source::MarkdownJob> {
+        let row = self
+            .loaded_row(Some(id))
+            .filter(|r| r.actions.save_markdown)?;
+        let text = match &row.body {
+            Body::Text(t) => t,
+            Body::Media {
+                caption: Some(t), ..
+            } => t,
+            _ => return None,
+        };
+        let mut names = NameMap::new();
+        for range in text.shown_mentions() {
+            if let kourier_model::RangeKind::Mention(user) = &range.kind {
+                names.insert(user.clone(), self.names.display_name(user));
+            }
+        }
+        Some(crate::source::MarkdownJob {
+            text: text.clone(),
+            names,
+        })
+    }
+
     fn loaded(&self) -> bool {
         self.accounts_q.applied() > 0 && self.list_q.applied() > 0
     }
 
     fn is_open(&self, id: ConversationId) -> bool {
-        self.open == Some(id) || self.side.as_ref().is_some_and(|s| s.open == Some(id))
+        self.pane_of(id).is_some()
     }
 
     fn on_event(&mut self, event: &UiEvent) -> Changes {
-        // With a split the event goes through `on_split_event` (split.rs), which comes back
-        // here for the pane in hand and then lets the other pane react.
-        if self.side.is_some() && !self.visiting && !self.in_event {
+        // With parked panes the event goes through `on_split_event` (panes.rs), which comes back
+        // here for the pane in hand and then lets the other panes react.
+        if !self.parked.is_empty() && self.visiting.is_none() && !self.in_event {
             return self.on_split_event(event);
         }
         match event {
@@ -7689,16 +7903,28 @@ impl UiSource for CoreSource {
         CoreSource::open_side(self, id)
     }
 
+    fn open_in_pane(&mut self, slot: u8, id: ConversationId, at: Option<MessageId>) -> Changes {
+        CoreSource::open_in_pane(self, slot, id, at)
+    }
+
     fn close_pane(&mut self, pane: u8) -> Changes {
         CoreSource::close_pane(self, pane)
     }
 
+    fn focus_pane(&mut self, slot: Option<u8>) -> Changes {
+        CoreSource::focus_pane(self, slot)
+    }
+
     fn activate_pane(&mut self, pane: u8) -> Changes {
-        CoreSource::activate_pane(self, pane)
+        CoreSource::focus_pane(self, Some(pane))
+    }
+
+    fn swap_slots(&mut self, a: u8, b: u8) -> Changes {
+        CoreSource::swap_slots(self, a, b)
     }
 
     fn swap_sides(&mut self) -> Changes {
-        CoreSource::swap_sides(self)
+        CoreSource::swap_slots(self, 0, 1)
     }
 
     fn active_pane(&self) -> u8 {
@@ -7706,11 +7932,15 @@ impl UiSource for CoreSource {
     }
 
     fn side_open(&self) -> bool {
-        self.side.is_some()
+        !self.parked.is_empty()
     }
 
     fn pane_of(&self, id: ConversationId) -> Option<u8> {
         CoreSource::pane_of(self, id)
+    }
+
+    fn panes(&self) -> Vec<(u8, ConversationId)> {
+        CoreSource::panes(self)
     }
 
     fn visit_pane(&mut self, pane: u8) {
@@ -7721,12 +7951,16 @@ impl UiSource for CoreSource {
         CoreSource::end_visit(self);
     }
 
+    fn set_shown_slots(&mut self, slots: &[u8]) -> Changes {
+        CoreSource::set_shown_slots(self, slots)
+    }
+
     fn set_side_shown(&mut self, shown: bool) -> Changes {
         CoreSource::set_side_shown(self, shown)
     }
 
     fn reload(&mut self) -> Changes {
-        let side = self.reload_side();
+        let side = self.reload_parked();
         // After a lagged channel an `AccountAdded` may be lost: do not wait for it forever.
         self.adds.clear();
         if let Some(r) = self.replacing.take() {
@@ -7766,31 +8000,17 @@ impl UiSource for CoreSource {
     }
 
     fn open_conversation(&mut self, id: Option<ConversationId>) -> Changes {
-        if !self.visiting && self.side.is_some() {
+        if self.visiting.is_none() && !self.parked.is_empty() {
             match id {
-                // The same chat is never in both panes: the pane that shows it is activated.
-                Some(id) if self.side.as_ref().is_some_and(|s| s.open == Some(id)) => {
-                    return self.activate_pane(self.here ^ 1);
+                // The same chat is never in two panes: the pane that shows it is focused.
+                Some(id) if self.pane_of(id).is_some_and(|p| p != self.here) => {
+                    return self.focus_pane(self.pane_of(id));
                 }
                 None => return self.close_pane(self.here),
                 _ => {}
             }
         }
-        if id == self.open {
-            return Changes::default();
-        }
-        let mut ch = self.close();
-        let Some(id) = id else { return ch };
-        self.open = Some(id);
-        // The first frame already has the chat's title and composer; the answer corrects them.
-        self.detail = self.seed_detail(id);
-        self.detail_seeded = self.detail.is_some();
-        self.request_detail();
-        self.pump_timeline();
-        self.send_presence();
-        ch.timeline = true;
-        ch.header = true;
-        ch
+        self.open_here(id)
     }
 
     fn read_more(&mut self, message: MessageId) -> Changes {
@@ -8009,14 +8229,17 @@ impl UiSource for CoreSource {
     fn tick(&mut self) -> Changes {
         let now = self.now_ms();
         let mut ch = Changes::default();
-        let parked = self.side.as_ref().and_then(|s| s.open);
+        let parked: Vec<(u8, Option<ConversationId>)> =
+            self.parked.iter().map(|s| (s.slot, s.open)).collect();
         for (conv, list) in &mut self.typing {
             let before = list.len();
             list.retain(|(_, until)| *until > now);
             if list.len() != before {
                 ch.conversations = true;
                 ch.header |= self.open == Some(*conv);
-                ch.side.header |= parked == Some(*conv);
+                for (slot, open) in &parked {
+                    ch.panes[usize::from(*slot)].header |= *open == Some(*conv);
+                }
             }
         }
         self.typing.retain(|_, l| !l.is_empty());
@@ -8026,7 +8249,9 @@ impl UiSource for CoreSource {
             self.avatars_waiting.set(false);
             ch.conversations = true;
             ch.header = true;
-            ch.side.header = self.side.is_some();
+            for (slot, _) in &parked {
+                ch.panes[usize::from(*slot)].header = true;
+            }
         }
         // A banner that is written for a time (a ban's end, a hold's end) changes when the
         // time comes: the core sends no event for it.
@@ -8048,10 +8273,12 @@ impl UiSource for CoreSource {
             if self.open_mute_end().is_some_and(passed) {
                 ch.header = true;
             }
-            if let Some(conv) = parked
-                && self.mute_end_of(conv).is_some_and(passed)
-            {
-                ch.side.header = true;
+            for (slot, open) in &parked {
+                if let Some(conv) = open
+                    && self.mute_end_of(*conv).is_some_and(passed)
+                {
+                    ch.panes[usize::from(*slot)].header = true;
+                }
             }
         }
         // A pushed history nobody has heard of for a while is over for the person: the
@@ -8066,12 +8293,18 @@ impl UiSource for CoreSource {
             let open_here = self
                 .open
                 .is_some_and(|c| self.filling.get(&c) == Some(&account));
-            let parked_here = parked.is_some_and(|c| self.filling.get(&c) == Some(&account));
+            let parked_here: Vec<u8> = parked
+                .iter()
+                .filter(|(_, c)| c.is_some_and(|c| self.filling.get(&c) == Some(&account)))
+                .map(|(slot, _)| *slot)
+                .collect();
             if self.end_fills(account) {
                 ch.accounts = true;
                 ch.transfer = true;
                 ch.header |= open_here;
-                ch.side.header |= parked_here;
+                for slot in parked_here {
+                    ch.panes[usize::from(slot)].header = true;
+                }
             }
         }
         // The line under a message on its way counts the seconds once it is shown: those
@@ -8086,15 +8319,16 @@ impl UiSource for CoreSource {
         {
             ch.waits = true;
         }
-        if let Some(side) = self.side.as_ref()
-            && side.open.is_some()
-            && side
-                .window
-                .rows
-                .iter()
-                .any(|r| r.outbox.is_some() && r.sent_at <= shown_from)
-        {
-            ch.side.waits = true;
+        for side in &self.parked {
+            if side.open.is_some()
+                && side
+                    .window
+                    .rows
+                    .iter()
+                    .any(|r| r.outbox.is_some() && r.sent_at <= shown_from)
+            {
+                ch.panes[usize::from(side.slot)].waits = true;
+            }
         }
         ch
     }
@@ -8107,7 +8341,7 @@ impl UiSource for CoreSource {
             || !self.fills.is_empty()
             || self.banner_instants().any(|t| t > now)
             || self.open_mute_end().is_some_and(|t| t > now)
-            || self.side.as_ref().is_some_and(|s| {
+            || self.parked.iter().any(|s| {
                 s.sends_waiting()
                     || s.open
                         .and_then(|c| self.mute_end_of(c))
@@ -8126,7 +8360,7 @@ impl UiSource for CoreSource {
     }
 }
 
-mod split;
+mod panes;
 
 mod media_slots;
 
@@ -8199,4 +8433,4 @@ mod search_tests;
 mod filters_tests;
 
 #[cfg(test)]
-mod split_tests;
+mod panes_tests;

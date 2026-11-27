@@ -40,6 +40,9 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 
 /// The real drawer; only the module it imports is the stand-in one.
 const DRAWER: &str = include_str!("../qml/AccountsDrawer.qml");
+/// The panel and its entries (L6b: the drawer's content moved into `side/`; the entries are what the trap is about).
+const PANEL: &str = include_str!("../qml/side/AccountsPanel.qml");
+const ENTRY: &str = include_str!("../qml/side/AccountEntry.qml");
 
 const QMLDIR: &str = "module mockkourier
 singleton App 1.0 App.qml
@@ -49,6 +52,8 @@ Avatar 1.0 Avatar.qml
 UnreadPill 1.0 UnreadPill.qml
 AccountTagDialog 1.0 AccountTagDialog.qml
 AccountsDrawer 1.0 AccountsDrawer.qml
+AccountsPanel 1.0 AccountsPanel.qml
+AccountEntry 1.0 AccountEntry.qml
 ";
 
 /// The tag dialog is not what this test is about: a stand-in with the one function the drawer calls.
@@ -216,15 +221,13 @@ Kirigami.ApplicationWindow {
         case "start": {
             const e = win.find(drawer.contentItem, i => i.menuAccount === 1);
             if (e === null) return win.later("the entry of the first account");
-            if (win.mode === "wide-one" && !drawer.rail) return win.fail("the drawer is no rail in a wide window");
+            // (The wide forms have no drawer since L6b: it is disabled there, its panel is what the side area's
+            // Accounts view shows too.)
+            if (win.mode !== "narrow-one" && drawer.enabled) return win.fail("the drawer is enabled in a wide window");
             if (win.mode === "narrow-one" && !drawer.modal) return win.fail("the drawer is not modal in a narrow window");
             if (win.mode === "wide-two-expanded") {
-                if (drawer.collapsed) {
-                    drawer.collapsed = false;
-                    return win.later("the sidebar expands");
-                }
                 const box = win.find(e, i => i.objectName === "entryBox");
-                if (box === null || !box.visible) return win.later("the boxes beside the names");
+                if (box === null) return win.later("the boxes beside the names");
             }
             win.entry = e;
             if (!win.shapeChecked) {
@@ -286,11 +289,16 @@ Kirigami.ApplicationWindow {
 fn write_module(dir: &Path) {
     let module = dir.join("mockkourier");
     std::fs::create_dir_all(&module).expect("the module directory");
-    let drawer = DRAWER.replace("import app.kourier", "import mockkourier");
-    assert!(
-        drawer.contains("import mockkourier") && !drawer.contains("app.kourier"),
-        "AccountsDrawer.qml imports something this test does not stand in for"
-    );
+    let stand = |s: &str| s.replace("import app.kourier", "import mockkourier");
+    let drawer = stand(DRAWER);
+    let panel = stand(PANEL);
+    let entry = stand(ENTRY);
+    for text in [&drawer, &panel, &entry] {
+        assert!(
+            text.contains("import mockkourier") && !text.contains("app.kourier"),
+            "a file of the drawer imports something this test does not stand in for"
+        );
+    }
     for (name, text) in [
         ("qmldir", QMLDIR),
         ("App.qml", APP),
@@ -300,6 +308,8 @@ fn write_module(dir: &Path) {
         ("UnreadPill.qml", PILL),
         ("AccountTagDialog.qml", TAG_DIALOG),
         ("AccountsDrawer.qml", drawer.as_str()),
+        ("AccountsPanel.qml", panel.as_str()),
+        ("AccountEntry.qml", entry.as_str()),
     ] {
         std::fs::write(module.join(name), text).expect("a module file");
     }

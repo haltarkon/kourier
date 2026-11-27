@@ -8,7 +8,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use kourier_backend_api::BackendEvent;
+use kourier_backend_api::{BackendEvent, Clock};
 use kourier_core::facade::{TimelineAnchor, TimelineQuery, UiCommand};
 use kourier_core::testing::{DumpMode, IngestHarness};
 use kourier_fake::scripts::{T0, remote, signal_features, target};
@@ -157,8 +157,17 @@ async fn a_whatsapp_like_reaction_is_taken_back_by_a_removal_without_an_emoji() 
         async move { reactions_shown(env, conv).await == one("👍") }
     })
     .await;
-    // The removal waits behind the script's sleep on the account clock.
-    env.clock.advance(Duration::from_secs(60));
+    // The removal waits behind the script's sleep on the account clock. The reaction can show
+    // before the fake has armed that sleep: move the clock only once it is armed, or the step
+    // goes before the sleep starts and the sleep never ends.
+    let pause = 60_000;
+    let clock = env.clock.clone();
+    eventually("the script sleeps", WAIT, || {
+        let c = clock.clone();
+        async move { c.deadlines().iter().any(|d| *d == c.now_ms() + pause) }
+    })
+    .await;
+    env.clock.advance(Duration::from_millis(pause));
     eventually("the reaction is gone", WAIT, || {
         let env = &env;
         async move { reactions_shown(env, conv).await.is_empty() }

@@ -92,6 +92,9 @@ MainWindow {
     property string query: ""
     property string typed: ""
     property real before: 0
+    // When the last key of the query went in, and the longest pause between two of its keys (ms).
+    property double keyAt: 0
+    property double keyGap: 0
     readonly property string unique: "quokkahit"
     // G1i.
     readonly property string nothing: "qzxvq"
@@ -187,12 +190,17 @@ MainWindow {
         if (win.typed.length < win.query.length) {
             const ch = win.query[win.typed.length];
             if (!win.ev.keyClickChar(ch, Qt.NoModifier, -1)) win.fail("the key was not delivered");
+            const at = Date.now();
+            if (win.typed.length > 0) win.keyGap = Math.max(win.keyGap, at - win.keyAt);
+            win.keyAt = at;
             win.typed += ch;
             if (win.typed.length === win.query.length) {
-                win.mark = Date.now();
+                win.mark = at;
                 win.quiet = 0;
-                // The messages are searched 200 ms after the last key, not at once.
-                if (win.results.active) win.fail("the messages were searched before the delay");
+                // The messages are searched 200 ms after the last key, not at once. A pause of 200 ms between two keys
+                // (a loaded machine's tick) lets the delay run out on a part of the query: judged only when every
+                // pause stayed well under it (STRIKE 2, 2026-11-20: the ticks of a loaded run were further apart).
+                if (win.results.active && win.keyGap < 180) win.fail("the messages were searched before the delay (the longest pause between keys " + win.keyGap + " ms)");
             }
             return false;
         }
@@ -205,6 +213,7 @@ MainWindow {
         win.field().forceActiveFocus();
         win.query = q;
         win.typed = "";
+        win.keyGap = 0;
         win.before = App.timeline.conversationId;
     }
 

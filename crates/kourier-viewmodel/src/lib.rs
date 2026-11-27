@@ -42,7 +42,9 @@ pub mod fixture;
 pub mod forward;
 pub mod group;
 pub mod i18n;
+pub mod layout;
 pub mod login;
+pub mod markdown;
 pub mod media;
 pub mod media_layout;
 pub mod names;
@@ -95,7 +97,7 @@ pub use search::{SearchRow, SearchView, SnippetLine};
 pub use shown_accounts::ShownAccounts;
 pub use source::{
     EmptySource, FinishedSend, FixtureSource, MediaAnswer, ModelAnswer, RefusedSend, ReplaceNews,
-    ReturnedFile, RevisionList, RevisionRow, SendOutcome, SourceError, UiSource,
+    ReturnedFile, RevisionList, RevisionRow, SelectionMarkdown, SendOutcome, SourceError, UiSource,
 };
 pub use time::{Calendar, FixedOffset, TimeContext};
 pub use timeline::{Block, MessageRow, ModelInfo, Receipt, RowKey, RowKind};

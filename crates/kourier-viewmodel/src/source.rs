@@ -109,6 +109,43 @@ pub enum SaveFailure {
     Other,
 }
 
+/// What "Save as Markdown…" writes, read from the open timeline when the dialog is accepted
+/// ([`UiSource::markdown_job`]): the message's text as it is NOW and the names of the people it
+/// mentions only, so the worker thread that writes holds no borrow of the source.
+#[derive(Clone)]
+pub struct MarkdownJob {
+    /// The text with its ranges (cloned; never logged).
+    pub text: kourier_model::Text,
+    /// The mentioned people's names, and no one else's.
+    pub names: crate::names::NameMap,
+}
+
+// Log-safe (§9.1): a job holds the message's text, so its `Debug` prints the name table's size only.
+crate::safe_debug!(MarkdownJob { names });
+
+/// The answer of Save as Markdown of the selection ([`UiSource::take_markdown_selected`]): the
+/// file as it will be written and the name the dialog starts with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectionMarkdown {
+    /// The messages were read and give a file.
+    Ready {
+        /// The chat and the messages this answer was read for: what the front end asks again at the
+        /// dialog's accept (the file is made anew then, from the core's rows of that moment).
+        conv: ConversationId,
+        ids: Vec<MessageId>,
+        /// The suggested name, `<chat> <date> <time>.md` of the oldest message (personal data).
+        name: kourier_model::Redacted<String>,
+        /// The file's text (never logged, never through QML).
+        text: kourier_model::Redacted<String>,
+        /// How many runs of a style the writer could not write.
+        lost_styles: u32,
+    },
+    /// The rows give nothing to write (the messages are gone).
+    Empty,
+    /// The core could not read the messages.
+    Failed,
+}
+
 /// What a save call answers, taken with [`UiSource::take_saves`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum SaveAnswer {
@@ -1064,6 +1101,20 @@ pub trait UiSource {
     fn save_all(&mut self, _ids: Vec<AttachmentId>, _dir: PathBuf) -> bool {
         false
     }
+    /// The name "Save as Markdown…" offers for the message `id` of the open chat
+    /// ([`crate::save_name::markdown_name`]); `None` when the row is not loaded or does not offer
+    /// the entry.
+    fn markdown_name(&self, _id: MessageId) -> Option<String> {
+        None
+    }
+    /// What "Save as Markdown…" writes for `id`, looked at NOW (when the dialog is accepted): the
+    /// row must still be loaded with its `save_markdown` flag true (a message deleted, turned
+    /// view-once or gone while the dialog stood gives `None` and no file), and an edit made while
+    /// the dialog was open is the text that is written. The CHAT's verdict (Export Selected's
+    /// `export_off`) is the caller's to ask again.
+    fn markdown_job(&self, _id: MessageId) -> Option<MarkdownJob> {
+        None
+    }
     /// The answers to the save calls since the last call, in the order they came.
     fn take_saves(&mut self) -> Vec<SaveAnswer> {
         Vec::new()
@@ -1092,47 +1143,90 @@ pub trait UiSource {
     fn is_open(&self, _id: ConversationId) -> bool {
         true
     }
-    /// Split view: opens `id` in the second pane and makes that pane the active one (no split
-    /// yet: the split starts; with one: pane 1 takes the chat; a chat a pane shows already just
-    /// activates that pane). A source without a split does nothing.
-    fn open_side(&mut self, _id: ConversationId) -> Changes {
+    /// Opens `id` in pane `slot` (0..[`crate::core_source::MAX_PANES`]), at `at` when given.
+    /// The pane in hand: as `open_conversation` / `open_at`; a parked slot: a visit; a slot with
+    /// no pane: a new pane (the empty pane in hand is re-keyed when no pane holds a chat). The
+    /// focus does not move. A chat another pane shows is refused (nothing changes). A source
+    /// without panes does nothing.
+    fn open_in_pane(&mut self, _slot: u8, _id: ConversationId, _at: Option<MessageId>) -> Changes {
         Changes::default()
     }
-    /// Split view: closes pane `pane` (0 left, 1 right). Closing the pane in hand moves the
-    /// other pane's chat into the single pane 0; without a split it closes the open chat.
-    fn close_pane(&mut self, _pane: u8) -> Changes {
+    /// Closes pane `slot`. Closing the pane in hand brings the parked pane of the lowest slot
+    /// into hand; without parked panes it closes the open chat.
+    fn close_pane(&mut self, _slot: u8) -> Changes {
         self.open_conversation(None)
     }
-    /// Split view: makes pane `pane` the active one ([`Changes::pane`]).
-    fn activate_pane(&mut self, _pane: u8) -> Changes {
+    /// Focuses pane `slot` ([`Changes::pane`]); `None`: the focused group shows no chat
+    /// (Settings, a viewer): the pane in hand stays in hand, nothing marks read, presence has
+    /// no `visible`.
+    fn focus_pane(&mut self, _slot: Option<u8>) -> Changes {
         Changes::default()
     }
-    /// Split view: the two chats exchange places; the active chat stays the active one
-    /// ([`Changes::pane`]). Nothing without a split.
-    fn swap_sides(&mut self) -> Changes {
+    /// The two panes `a` and `b` exchange slot numbers; rows, queries and trackers stay with
+    /// their chats ([`Changes::pane`]).
+    fn swap_slots(&mut self, _a: u8, _b: u8) -> Changes {
         Changes::default()
     }
-    /// The active pane (0 left, 1 right).
-    fn active_pane(&self) -> u8 {
-        0
-    }
-    /// Whether the split is on (two panes).
-    fn side_open(&self) -> bool {
-        false
-    }
-    /// The pane that shows `id`.
+    /// The slot of the pane that shows `id`.
     fn pane_of(&self, id: ConversationId) -> Option<u8> {
         self.is_open(id).then_some(0)
     }
-    /// Lends the getters and the paging calls to pane `pane` until [`UiSource::end_visit`]
-    /// (no mark-read, no presence meanwhile). No effect for the pane in hand or without a split.
-    fn visit_pane(&mut self, _pane: u8) {}
+    /// Every pane with a chat, by slot.
+    fn panes(&self) -> Vec<(u8, ConversationId)> {
+        Vec::new()
+    }
+    /// Lends the getters and the paging calls to the pane in `slot` until
+    /// [`UiSource::end_visit`] (no mark-read, no presence meanwhile). No effect for the pane
+    /// in hand or a slot with no pane.
+    fn visit_pane(&mut self, _slot: u8) {}
     /// Ends a visit ([`UiSource::visit_pane`]).
     fn end_visit(&mut self) {}
-    /// The front-end says whether the pane that is not active is on screen (a window too
-    /// narrow for two chats hides it): the notification rule counts it only while shown.
+    /// The front-end says which slots are on screen (a narrow window shows one): the
+    /// notification rule counts their chats only while shown.
+    fn set_shown_slots(&mut self, _slots: &[u8]) -> Changes {
+        Changes::default()
+    }
+
+    // The next five are the two-pane Qt layer's calls, thin wrappers over the slot-based ones
+    // above; L3 replaces that layer and removes them.
+
+    /// Two-pane layer: a pane shows `id`: focus it; else open it in slot 1 (creating the pane)
+    /// and focus it.
+    fn open_side(&mut self, _id: ConversationId) -> Changes {
+        Changes::default()
+    }
+    /// Two-pane layer: [`UiSource::focus_pane`] of `Some(pane)`.
+    fn activate_pane(&mut self, _pane: u8) -> Changes {
+        Changes::default()
+    }
+    /// Two-pane layer: [`UiSource::swap_slots`] of 0 and 1.
+    fn swap_sides(&mut self) -> Changes {
+        Changes::default()
+    }
+    /// The focused pane's slot.
+    fn active_pane(&self) -> u8 {
+        0
+    }
+    /// Two-pane layer: whether there is more than one pane.
+    fn side_open(&self) -> bool {
+        false
+    }
+    /// Two-pane layer: every slot shown, or only the slot in hand.
     fn set_side_shown(&mut self, _shown: bool) -> Changes {
         Changes::default()
+    }
+    /// What the source already holds about each chat for its tab (title, avatar, colour,
+    /// unread), one entry per id, from its own list rows: unfiltered by the list's search, the
+    /// archive view or the hidden accounts, no core query. `None` for a chat the source holds no
+    /// row of (the list has not answered yet, or the chat is gone). A source with no list says
+    /// `None` for all.
+    fn tab_rows(&self, ids: &[ConversationId]) -> Vec<Option<crate::layout::TabFacts>> {
+        vec![None; ids.len()]
+    }
+    /// The account of chat `id` from the source's own list (no core query); `None` for a chat it holds
+    /// no row of. A restored group page asks for its page through it.
+    fn chat_account(&self, _id: ConversationId) -> Option<AccountId> {
+        None
     }
     /// Takes one core event (§8.5).
     fn on_event(&mut self, _event: &UiEvent) -> Changes {
@@ -1162,6 +1256,17 @@ pub trait UiSource {
     /// by id, so the answer may come later.
     fn copy_selected(&mut self, _conv: ConversationId, _ids: Vec<MessageId>) -> Changes {
         Changes::default()
+    }
+    /// Save as Markdown of the selection mode: the messages `ids` of `conv` are read like Copy as
+    /// Text reads them and written by [`crate::markdown::write_selection`]; the answer comes
+    /// through [`UiSource::take_markdown_selected`] ([`Changes::markdown_selected`]), later for a
+    /// core-backed source.
+    fn markdown_selected(&mut self, _conv: ConversationId, _ids: Vec<MessageId>) -> Changes {
+        Changes::default()
+    }
+    /// The answer to [`UiSource::markdown_selected`], once.
+    fn take_markdown_selected(&mut self) -> Option<SelectionMarkdown> {
+        None
     }
     /// Export Selected, the bar's button: asks for the plan of the messages `ids` of `conv`; the
     /// dialog's numbers come through [`UiSource::take_export`]. Refused (nothing happens) while
@@ -1398,6 +1503,8 @@ pub struct FixtureSource {
     search_index: (bool, u8),
     /// The answer of the last Copy as Text, until it is taken.
     copied: Option<crate::person::CopyUpdate>,
+    /// The answer of the last Save as Markdown of the selection, until it is taken.
+    markdown_answer: Option<SelectionMarkdown>,
 }
 
 impl FixtureSource {
@@ -1408,6 +1515,7 @@ impl FixtureSource {
             search: None,
             search_index: (true, 100),
             copied: None,
+            markdown_answer: None,
         })
     }
 
@@ -1642,6 +1750,44 @@ impl UiSource for FixtureSource {
 
     fn take_copy(&mut self) -> Option<crate::person::CopyUpdate> {
         self.copied.take()
+    }
+
+    fn markdown_selected(&mut self, conv: ConversationId, ids: Vec<MessageId>) -> Changes {
+        let rows: Vec<MessageRow> = self
+            .timeline(conv)
+            .into_iter()
+            .filter(|r| r.message_id().is_some_and(|m| ids.contains(&m)))
+            .collect();
+        let time = self.time();
+        let written = crate::markdown::write_selection(
+            &rows,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &crate::names::NameMap::new(),
+            &time,
+        );
+        self.markdown_answer = Some(match rows.last() {
+            Some(oldest) if !written.text.is_empty() => SelectionMarkdown::Ready {
+                conv,
+                ids: ids.clone(),
+                name: kourier_model::Redacted::new(crate::save_name::selection_markdown_name(
+                    "Chat",
+                    oldest.sent_at,
+                    self.time().calendar,
+                )),
+                text: kourier_model::Redacted::new(written.text),
+                lost_styles: written.lost_styles,
+            },
+            _ => SelectionMarkdown::Empty,
+        });
+        Changes {
+            markdown_selected: true,
+            ..Changes::default()
+        }
+    }
+
+    fn take_markdown_selected(&mut self) -> Option<SelectionMarkdown> {
+        self.markdown_answer.take()
     }
 
     fn demo_conversation(&self) -> Option<ConversationId> {

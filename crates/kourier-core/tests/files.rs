@@ -1492,3 +1492,49 @@ async fn a_located_file_leaves_only_with_the_users_agreement() {
     assert!(!error.contains("later"), "the error names no file: {error}");
     env.stop().await;
 }
+
+/// M1 Q2 a: the plan says, by position, which files are videos in a container whose metadata Kourier does not read
+/// (Matroska, WebM): by what the file holds, never its name; a refused file never. Mutants: `unread_metadata` always
+/// false; the name decides; the DocType not told apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_names_the_videos_whose_container_it_cannot_read() {
+    let (mut env, _uuid) = start("files-unread").await;
+    let a = conv(&env, &d_alice());
+    let f = Files::new();
+    let ebml = |doc: &[u8]| {
+        let mut bytes = vec![
+            0x1a,
+            0x45,
+            0xdf,
+            0xa3,
+            0x8b,
+            0x42,
+            0x82,
+            0x80 + doc.len() as u8,
+        ];
+        bytes.extend_from_slice(doc);
+        bytes.extend_from_slice(&[0x18, 0x53, 0x80, 0x67]);
+        bytes.extend_from_slice(&[7u8; 100]);
+        bytes
+    };
+    let write = |name: &str, bytes: Vec<u8>| {
+        let p = f.dir.path().join(name);
+        std::fs::write(&p, bytes).expect("write");
+        p
+    };
+    let mkv = write("a.mkv", ebml(b"matroska"));
+    let webm = write("b.webm", ebml(b"webm"));
+    // The name says MKV, the content is an MP4: not unread.
+    let named = write("c.mkv", {
+        let mut bytes = vec![0, 0, 0, 24];
+        bytes.extend_from_slice(b"ftypisom");
+        bytes.extend_from_slice(&[0; 16]);
+        bytes
+    });
+    // The name says MP4, the content is Matroska: unread.
+    let renamed = write("d.mp4", ebml(b"matroska"));
+    let paths = vec![mkv, webm, named, renamed, f.document("e.pdf")];
+    let plan = preview(&env, a, &paths, false, false).await;
+    assert_eq!(plan.unread_metadata, [true, true, false, true, false]);
+    env.stop().await;
+}

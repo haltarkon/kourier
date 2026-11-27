@@ -8,6 +8,10 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use crate::MediaError;
 use crate::decode::encode_jpeg;
 
+pub(crate) mod clip;
+
+pub use clip::{SAMPLE_CANARY, SampleClip, sample_clip};
+
 /// Container of a [`sample_image`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SampleFormat {
@@ -120,25 +124,45 @@ pub enum SampleLocated {
     Jpeg,
     /// A HEIC whose `Exif` item holds a GPS IFD (Apple's offset of 6); no decodable picture.
     Heic,
-    /// An MP4 with `moov/udta/©xyz` (Android's `MediaMuxer`).
+    /// An MP4 with `moov/udta/©xyz` (Android's `MediaMuxer`). Its `moov` has no track, so a clean
+    /// refuses it and it keeps asking, on purpose: the tests of the question stand on it.
     Mp4,
-    /// A QuickTime MOV with `moov/meta` keys naming the ISO 6709 key (an iPhone video).
+    /// A QuickTime MOV with `moov/meta` keys naming the ISO 6709 key (an iPhone video). No track
+    /// either, for the same reason as [`SampleLocated::Mp4`].
     Mov,
     /// An M4A recording with the iTunes `moov/udta/meta/ilst/©xyz`.
     M4a,
+    /// An MP4 of real structure a clean keeps a video and a sound track of: `moov/udta/©xyz`, a
+    /// `gpmd` and a `tx3g` track, a marker in every place the clean must empty, a trailer.
+    Clip,
+    /// A QuickTime MOV of real structure: `moov/meta` keys, a `mebx` and a `tmcd` track, sound in a
+    /// QuickTime version 1 entry with its `wave`, a marker in every place the clean must empty.
+    ClipMov,
+    /// A movie whose only track has the handler `vide` and the sample entry `gpmd`: a clean keeps it
+    /// and its result still looks located, so the plan refuses.
+    ClipStubborn,
 }
 
 impl SampleLocated {
     /// Every kind.
-    pub const ALL: [Self; 5] = [Self::Jpeg, Self::Heic, Self::Mp4, Self::Mov, Self::M4a];
+    pub const ALL: [Self; 8] = [
+        Self::Jpeg,
+        Self::Heic,
+        Self::Mp4,
+        Self::Mov,
+        Self::M4a,
+        Self::Clip,
+        Self::ClipMov,
+        Self::ClipStubborn,
+    ];
 
     /// The MIME type [`crate::sniff_mime`] gives the file.
     pub fn mime(self) -> &'static str {
         match self {
             Self::Jpeg => "image/jpeg",
             Self::Heic => "image/heic",
-            Self::Mp4 => "video/mp4",
-            Self::Mov => "video/quicktime",
+            Self::Mp4 | Self::Clip | Self::ClipStubborn => "video/mp4",
+            Self::Mov | Self::ClipMov => "video/quicktime",
             Self::M4a => "audio/mp4",
         }
     }
@@ -220,28 +244,7 @@ pub fn sample_located(kind: SampleLocated) -> Vec<u8> {
                 &bmff_box(b"udta", &bmff_box(&XYZ, &xyz)),
             )
         }
-        SampleLocated::Mov => {
-            let mut hdlr = vec![0; 4];
-            hdlr.extend(b"mdta");
-            hdlr.extend([0; 13]);
-            let key = b"com.apple.quicktime.location.ISO6709";
-            let mut keys = 1u32.to_be_bytes().to_vec();
-            keys.extend(u32::try_from(key.len() + 8).unwrap_or(0).to_be_bytes());
-            keys.extend(b"mdta");
-            keys.extend(key);
-            let item = bmff_box(&1u32.to_be_bytes(), &data_box(PLACE_ISO6709));
-            // QuickTime's `meta`: no version and flags.
-            let meta = bmff_box(
-                b"meta",
-                &[
-                    full_box(b"hdlr", 0, &hdlr),
-                    full_box(b"keys", 0, &keys),
-                    bmff_box(b"ilst", &item),
-                ]
-                .concat(),
-            );
-            movie(b"qt  \0\0\x02\0qt  ", &meta)
-        }
+        SampleLocated::Mov => movie(b"qt  \0\0\x02\0qt  ", &quicktime_meta(&[])),
         SampleLocated::M4a => {
             let mut hdlr = vec![0; 4];
             hdlr.extend(b"mdirappl");
@@ -250,7 +253,34 @@ pub fn sample_located(kind: SampleLocated) -> Vec<u8> {
             let meta = full_box(b"meta", 0, &[full_box(b"hdlr", 0, &hdlr), ilst].concat());
             movie(b"M4A \0\0\x02\0M4A mp42isom", &bmff_box(b"udta", &meta))
         }
+        SampleLocated::Clip | SampleLocated::ClipMov | SampleLocated::ClipStubborn => {
+            sample_clip(kind).map(|c| c.bytes).unwrap_or_default()
+        }
     }
+}
+
+/// QuickTime's `meta` with its keys naming the ISO 6709 key (no version and flags), and `more`
+/// boxes after its `ilst`.
+fn quicktime_meta(more: &[u8]) -> Vec<u8> {
+    let mut hdlr = vec![0; 4];
+    hdlr.extend(b"mdta");
+    hdlr.extend([0; 13]);
+    let key = b"com.apple.quicktime.location.ISO6709";
+    let mut keys = 1u32.to_be_bytes().to_vec();
+    keys.extend(u32::try_from(key.len() + 8).unwrap_or(0).to_be_bytes());
+    keys.extend(b"mdta");
+    keys.extend(key);
+    let item = bmff_box(&1u32.to_be_bytes(), &data_box(PLACE_ISO6709));
+    bmff_box(
+        b"meta",
+        &[
+            full_box(b"hdlr", 0, &hdlr),
+            full_box(b"keys", 0, &keys),
+            bmff_box(b"ilst", &item),
+            more.to_vec(),
+        ]
+        .concat(),
+    )
 }
 
 /// `©xyz`.
@@ -355,9 +385,11 @@ mod tests {
             let (format, proof) = match kind {
                 SampleLocated::Jpeg => (F::Jpeg, K::ExifGps),
                 SampleLocated::Heic => (F::Heif, K::ExifGps),
-                SampleLocated::Mp4 | SampleLocated::Mov | SampleLocated::M4a => {
-                    (F::Bmff, K::MovieAtom)
-                }
+                SampleLocated::Mp4
+                | SampleLocated::Mov
+                | SampleLocated::M4a
+                | SampleLocated::ClipMov => (F::Bmff, K::MovieAtom),
+                SampleLocated::Clip | SampleLocated::ClipStubborn => (F::Bmff, K::Track),
             };
             assert_eq!(
                 look(&mut Cursor::new(&f), f.len() as u64),

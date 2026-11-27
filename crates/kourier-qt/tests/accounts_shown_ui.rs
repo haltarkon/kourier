@@ -97,7 +97,8 @@ MainWindow {
     property var atStart: null
     Component.onCompleted: win.atStart = { title: App.currentTitle, allShown: App.allShown, known: App.accountActions.length }
 
-    readonly property var drawer: win.globalDrawer
+    // The narrow cases use the modal drawer; the wide ones the side area's Accounts view (L6b: the wide forms have no drawer).
+    readonly property var drawer: win.narrowCase ? win.globalDrawer : win.sideAccounts.panel
 
     function fail(msg: string): void {
         console.error("FAIL [" + win.mode + " step " + win.stepAt + "]: " + msg);
@@ -105,7 +106,7 @@ MainWindow {
     }
 
     Connections {
-        target: win.globalDrawer
+        target: win.drawer
         function onLastAccountStays(): void {
             win.stays += 1;
         }
@@ -241,6 +242,7 @@ MainWindow {
         // (`saved` starts with account 2 hidden.)
         const shownWanted = win.mode === "saved" ? n - 1 : n;
         if (App.shownCount !== shownWanted || App.allShown !== (win.mode !== "saved") || win.listed().size !== shownWanted) return false;
+        if (!win.narrowCase) win.showSide("accounts");
         win.held += 1;
         return win.held > 30;
     }
@@ -559,8 +561,6 @@ MainWindow {
             ];
         case "tab":
             return [
-                function () { win.key(Qt.Key_K, Qt.ControlModifier); return true; },
-                function () { return win.listPage().searchField.activeFocus ? true : "Ctrl+K: the search field"; },
                 function () {
                     if (win.drawer.tabEntry !== win.drawer.allChats()) return win.fail("the Tab stop with all shown is not All Chats");
                     // ONE stop in the window's chain: the search field's link and Up/Down force the
@@ -568,10 +568,10 @@ MainWindow {
                     // passed with every entry `Qt.NoFocus`: the first policy mutant lived).
                     const stops = win.drawer.entryList().filter(e => e.activeFocusOnTab);
                     if (stops.length !== 1 || stops[0] !== win.drawer.allChats()) return win.fail("the panel's Tab stops: " + stops.length);
-                    win.key(Qt.Key_Backtab, Qt.ShiftModifier);
+                    win.key(Qt.Key_F6, Qt.NoModifier);
                     return true;
                 },
-                function () { return win.drawer.allChats().activeFocus ? true : "Shift+Tab: the panel's Tab stop (All Chats)"; },
+                function () { return win.drawer.allChats().activeFocus ? true : "F6: the panel's Tab stop (All Chats)"; },
                 // The panel is ONE stop in the window's own chain (its focus policy, not only the
                 // search field's link): Tab leaves it, Shift+Tab comes back to the same entry.
                 function () { win.key(Qt.Key_Tab, Qt.NoModifier); return true; },
@@ -596,21 +596,23 @@ MainWindow {
                 function () { return win.entry(0).activeFocus ? true : "Up: the first account"; },
                 function () { App.selectAccount(win.acc(2)); return true; },
                 function () { return App.currentAccount === win.acc(2) ? true : "account 3 alone"; },
-                function () { win.key(Qt.Key_K, Qt.ControlModifier); return true; },
-                function () { return win.listPage().searchField.activeFocus ? true : "Ctrl+K again"; },
-                function () { win.key(Qt.Key_Backtab, Qt.ShiftModifier); return true; },
-                function () { return win.entry(2).activeFocus ? true : "Shift+Tab: the account the list shows is the Tab stop"; },
+                function () { win.drawer.allChats().forceActiveFocus(Qt.TabFocusReason); return true; },
+                function () { win.key(Qt.Key_F6, Qt.NoModifier); return true; },
+                function () { return win.entry(2).activeFocus ? true : "F6: the account the list shows is the Tab stop"; },
             ];
         case "return":
             return [
-                function () { win.key(Qt.Key_K, Qt.ControlModifier); return true; },
-                function () { return win.listPage().searchField.activeFocus ? true : "Ctrl+K: the search field"; },
-                function () { win.key(Qt.Key_Backtab, Qt.ShiftModifier); return true; },
-                function () { return win.drawer.allChats().activeFocus ? true : "Shift+Tab: All Chats"; },
+                function () { win.key(Qt.Key_F6, Qt.NoModifier); return true; },
+                function () { return win.drawer.allChats().activeFocus ? true : "F6: All Chats"; },
                 function () { win.key(Qt.Key_Down, Qt.NoModifier); return true; },
                 function () { return win.entry(0).activeFocus ? true : "Down: the first account"; },
                 function () { win.key(Qt.Key_Return, Qt.NoModifier); return true; },
                 function () { return App.shownCount === 1 && App.currentAccount === win.acc(0) ? true : "Return shows only it"; },
+                // (A plain pick sends the side area back to Chats: the Accounts view comes back for the Up key.)
+                function () { return App.layout.sideView === "chats" ? true : "the pick shows the chats"; },
+                function () { win.showSide("accounts"); return true; },
+                function () { return win.sideAccounts.visible ? true : "the Accounts view again"; },
+                function () { win.entry(0).forceActiveFocus(Qt.TabFocusReason); return true; },
                 function () { win.key(Qt.Key_Up, Qt.NoModifier); return true; },
                 function () { return win.drawer.allChats().activeFocus ? true : "Up: All Chats"; },
                 function () { win.key(Qt.Key_Enter, Qt.KeypadModifier); return true; },

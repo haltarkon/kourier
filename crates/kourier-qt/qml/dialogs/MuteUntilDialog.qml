@@ -77,7 +77,7 @@ Kirigami.Dialog {
     customFooterActions: [
         Kirigami.Action {
             text: L10n.i18nc("@action:button", "Mute")
-            icon.name: "player-volume-muted"
+            icon.name: Icons.mute
             enabled: root.allowed
             onTriggered: root.accept()
         },

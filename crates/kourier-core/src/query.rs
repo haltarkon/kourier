@@ -1672,6 +1672,7 @@ fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<Mess
     // (`TIMELINE_VISIBLE`), so none reaches here; the rule asks all the same.
     flags.save_attachments =
         actions::save_attachments(raw.deleted.as_deref(), raw.view_once, false, &body);
+    flags.save_markdown = actions::save_markdown(raw.deleted.as_deref(), raw.view_once, &body);
     let deleted = deletion_of(raw.deleted.as_deref(), raw.deleted_by)?;
     let expiry = match (raw.expiry_kind, raw.expiry_ms) {
         (Some(kind), Some(ms)) => Some(Expiry {

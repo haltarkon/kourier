@@ -437,7 +437,7 @@ QQC2.ToolBar {
                 color: Kirigami.Theme.highlightColor
             }
             Kirigami.Icon {
-                source: root.editing ? "document-edit" : "mail-reply-sender"
+                source: root.editing ? "document-edit" : Icons.reply
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
                 color: banner.accent
@@ -910,7 +910,7 @@ QQC2.ToolBar {
                             text: L10n.i18nc("@action:button, %1 file name", "Send %1 as original file", fileRow.name)
                             display: QQC2.AbstractButton.IconOnly
                             QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: fileRow.original ? L10n.i18nc("@info:tooltip", "Sent as the original file. Click to send it as a picture again.") : L10n.i18nc("@info:tooltip", "Send as original file: unchanged, shown as a file and not in an album")
+                            QQC2.ToolTip.text: fileRow.original ? (fileRow.kind === "video" ? L10n.i18nc("@info:tooltip", "Sent as the original file, with any location and device data it holds. Click to send it as a video again.") : L10n.i18nc("@info:tooltip", "Sent as the original file, with any location and device data it holds. Click to send it as a picture again.")) : L10n.i18nc("@info:tooltip", "Send as original file: unchanged, with any location and device data it holds, shown as a file and not in an album")
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             onClicked: {
                                 root.composerModel.setOriginal(fileRow.index, !fileRow.original);

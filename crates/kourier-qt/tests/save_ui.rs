@@ -66,6 +66,10 @@ Item {
     property bool autoOpen: true
     // The attachments the window opened this dialog for.
     property var attachments: []
+    // "Save as Markdown…": the message, the title and the name filter the window gave.
+    property real message: 0
+    property string heading: ""
+    property var filters: []
 
     signal picked(url target)
     signal closed
@@ -94,6 +98,13 @@ MainWindow {
     property int dialogsBefore: 0
     property real swapA: 0
     property real swapB: 0
+    property string mdName: ""
+    property var mdDialog: null
+    property int mdFull: 0
+    property var mdIds: []
+    property string mdDoomedText: ""
+    property bool mdSent: false
+    property real mdDoomed: 0
 
     function fail(msg: string): void {
         console.error("FAIL [" + win.step + "]: " + msg);
@@ -149,6 +160,20 @@ MainWindow {
     // The stand-in dialog the window has made, or null.
     function dialog(): var {
         return win.saveDialog;
+    }
+
+    // The Markdown rows the menu offers the entry for (a visible delegate whose row says so, and may be
+    // deleted for the user alone), or the others when `flag` is false.
+    function mdRows(flag: bool): var {
+        return win.collect(win.view.rowList.contentItem, c => c.messageId !== undefined && c.actions !== undefined && c.blocks !== undefined && c.visible && c.actions.saveMarkdown === flag && c.actions.deleteForMe === true && c.blocks.some(b => b.type === "text"), []);
+    }
+
+    // A file's text (the window test may read local files).
+    function readFile(path: string): string {
+        const x = new XMLHttpRequest();
+        x.open("GET", "file://" + encodeURI(path), false);
+        x.send();
+        return x.responseText;
     }
 
     // The path a `file:` URL stands for.
@@ -443,6 +468,399 @@ MainWindow {
         case "swapDone": {
             if (win.noticeCount <= win.noticesBefore) return win.later("the notice for the second picture");
             if (win.noticeText !== "Saved “report:v2.jpg”") return win.fail("the notice says " + win.noticeText);
+            win.openConversation(MEDIA);
+            return win.next("mdStart");
+        }
+
+        // ---- Save as Markdown…: the entry, the dialog, the file, the notice (M2b) ----
+        case "mdStart": {
+            if (win.chatPage === null || App.timeline.conversationId !== MEDIA || App.timeline.loading) return win.later("the chat for Markdown");
+            const flagged = win.mdRows(true);
+            if (flagged.length < 2) return win.later("two rows that offer Save as Markdown (" + flagged.length + ")");
+            const voice = App.findMessage("voice");
+            const vd = win.delegate(voice);
+            if (voice <= 0 || !vd) return win.later("the row of the voice note");
+            if (vd.actions.saveMarkdown === true) return win.fail("a voice note offers Save as Markdown");
+            win.target = flagged[0].messageId;
+            win.swapB = flagged[1].messageId;
+            win.swapA = voice;
+            win.view.menuFor(win.target);
+            return win.next("mdMenu");
+        }
+        case "mdMenu": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu of a text");
+            const entry = win.menuEntry("menuSaveMarkdown");
+            if (!entry) return win.fail("the menu of a text offers no Save as Markdown…");
+            if (entry.text !== "Save as Markdown…") return win.fail("the entry says " + entry.text);
+            if (!entry.enabled) return win.fail("the entry is off in a chat that allows saving");
+            // Right under "Copy Text" (the link entries, if the text has links, are Copy's too).
+            let at = -1;
+            for (let i = 0; i < m.count; ++i) {
+                if (m.itemAt(i) === entry) at = i;
+            }
+            let before = at - 1;
+            while (before >= 0 && m.itemAt(before).objectName === "menuCopyLink") before -= 1;
+            if (before < 0 || m.itemAt(before).text !== "Copy Text") return win.fail("the entry is not under Copy Text");
+            win.dialogsBefore = win.saveDialogsOpened;
+            entry.triggered();
+            m.close();
+            return win.next("mdDialog");
+        }
+        case "mdDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the Markdown dialog");
+            if (dlg.folder) return win.fail("one file asks for a file");
+            if (dlg.message !== win.target) return win.fail("the dialog is for message " + dlg.message);
+            if (dlg.heading !== "Save as Markdown") return win.fail("the title is " + dlg.heading);
+            if (JSON.stringify(dlg.filters) !== JSON.stringify(["Markdown (*.md)"])) return win.fail("the filters are " + JSON.stringify(dlg.filters));
+            // The last folder a save wrote into (the swap step's), and a name built in Rust.
+            if (win.pathOf(dlg.suggested).replace(/\/[^\/]*$/, "") !== OUT3) return win.fail("the dialog starts at " + win.pathOf(dlg.suggested));
+            win.mdName = win.pathOf(dlg.suggested).split("/").pop();
+            if (!/^.+ \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.md$/.test(win.mdName)) return win.fail("the name is " + win.mdName);
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT4 + "/" + win.mdName);
+            return win.next("mdSaved");
+        }
+        case "mdSaved": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice after Save as Markdown");
+            if (win.noticeText !== "Saved “" + win.mdName + "”") return win.fail("the notice says " + win.noticeText);
+            if (win.noticeAction !== "Show in Folder") return win.fail("the notice's button says " + win.noticeAction);
+            if (win.noticeAnnounced !== win.noticeText || win.noticeAnnouncedPoliteness !== Accessible.Polite) return win.fail("the notice was not announced politely");
+            if (typeof win.noticeCallback !== "function") return win.fail("the notice has no action");
+            // The file is the row's text with its formatting, one final newline.
+            const d = win.delegate(win.target);
+            const text = win.readFile(OUT4 + "/" + win.mdName);
+            const shown = d.blocks.filter(b => b.type === "text").map(b => b.plain).join("\n");
+            const strip = t => t.replace(/[\\*_~`|\s]/g, "");
+            if (text.length === 0 || text[text.length - 1] !== "\n" || text.endsWith("\n\n")) return win.fail("the file does not end in exactly one newline");
+            if (strip(text) !== strip(shown)) return win.fail("the file is not the row's text (" + text.length + " characters, the row's " + shown.length + ")");
+            // The second save starts in the first one's folder (the preference was written).
+            win.view.menuFor(win.target);
+            return win.next("mdSecondMenu");
+        }
+        case "mdSecondMenu": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu again");
+            const entry = win.menuEntry("menuSaveMarkdown");
+            if (!entry) return win.fail("no entry the second time");
+            win.dialogsBefore = win.saveDialogsOpened;
+            entry.triggered();
+            m.close();
+            return win.next("mdSecondDialog");
+        }
+        case "mdSecondDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the second Markdown dialog");
+            if (win.pathOf(dlg.suggested).replace(/\/[^\/]*$/, "") !== OUT4) return win.fail("the second save starts at " + win.pathOf(dlg.suggested));
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT5 + "/" + win.mdName);
+            return win.next("mdSecondSaved");
+        }
+        case "mdSecondSaved": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the second notice");
+            // A row deleted while the dialog is open: no file, and the notice says so.
+            win.view.menuFor(win.swapB);
+            return win.next("mdGoneMenu");
+        }
+        case "mdGoneMenu": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu of the row that goes");
+            const entry = win.menuEntry("menuSaveMarkdown");
+            if (!entry) return win.fail("no entry on the row that goes");
+            win.dialogsBefore = win.saveDialogsOpened;
+            entry.triggered();
+            m.close();
+            return win.next("mdGoneDialog");
+        }
+        case "mdGoneDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the dialog of the row that goes");
+            win.mdDialog = dlg;
+            if (!win.delegate(win.swapB)) return win.fail("the row is not on screen");
+            App.deleteMessage(win.swapB, false);
+            return win.next("mdGoneDeleted");
+        }
+        case "mdGoneDeleted": {
+            if (win.delegate(win.swapB)) return win.later("the row to go");
+            win.noticesBefore = win.noticeCount;
+            win.answer(win.mdDialog, OUT7 + "/gone.md");
+            return win.next("mdGoneNotice");
+        }
+        case "mdGoneNotice": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice for the row that went");
+            if (win.noticeText !== "Could not save the message: it is no longer open.") return win.fail("the notice says " + win.noticeText);
+            if (win.noticeAction !== "") return win.fail("a failure has a button: " + win.noticeAction);
+            // The chat becomes one Export Selected refuses: the entry is shown off, with the reason, and
+            // Down does not reach it.
+            win.view.menuFor(win.target);
+            return win.next("mdRefusedMenu");
+        }
+        case "mdRefusedMenu": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu in a refused chat");
+            // A dialog is opened while the chat still allows it, then the chat turns.
+            const entry = win.menuEntry("menuSaveMarkdown");
+            if (!entry) return win.fail("no entry before the chat turns");
+            win.dialogsBefore = win.saveDialogsOpened;
+            entry.triggered();
+            m.close();
+            return win.next("mdRefusedDialog");
+        }
+        case "mdRefusedDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the dialog before the chat turns");
+            win.mdDialog = dlg;
+            App.timeline.exportOff = "This chat cannot be saved.";
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT7 + "/refused.md");
+            return win.next("mdRefusedNotice");
+        }
+        case "mdRefusedNotice": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice for a chat that turned");
+            if (win.noticeText !== "Could not save the message: this chat does not allow saving.") return win.fail("the notice says " + win.noticeText);
+            win.view.menuFor(win.target);
+            return win.next("mdRefusedOff");
+        }
+        case "mdRefusedOff": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu of a refused chat");
+            let entry = null;
+            let at = -1;
+            for (let i = 0; i < m.count; ++i) {
+                const item = m.itemAt(i);
+                if (item && item.objectName === "menuSaveMarkdown") {
+                    entry = item;
+                    at = i;
+                }
+            }
+            if (!entry || !entry.visible) return win.fail("the entry is not shown in a refused chat");
+            if (entry.enabled) return win.fail("the entry is on in a refused chat");
+            if (entry.Accessible.description !== "This chat cannot be saved.") return win.fail("the reason is " + entry.Accessible.description);
+            const guard = win.find(entry, c => c.objectName === "menuSaveMarkdownGuard");
+            if (!guard || !guard.enabled) return win.fail("no guard over the entry that tells why");
+            // Down + Return cannot trigger it: the menu's keyboard skips an entry that is off.
+            m.currentIndex = at - 1;
+            if (!win.ev.keyClick(Qt.Key_Down, Qt.NoModifier, -1)) return win.fail("the menu took no key event");
+            if (m.currentIndex === at) return win.fail("Down reached the entry that is off");
+            win.dialogsBefore = win.saveDialogsOpened;
+            m.close();
+            // And asking at all is refused, with the same notice.
+            win.noticesBefore = win.noticeCount;
+            if (App.askMarkdown(win.target)) return win.fail("askMarkdown answered in a refused chat");
+            return win.next("mdRefusedAsk");
+        }
+        case "mdRefusedAsk": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice for the refused ask");
+            if (win.saveDialogsOpened !== win.dialogsBefore) return win.fail("a dialog opened in a refused chat");
+            App.timeline.exportOff = "";
+            // A row that does not offer it has no entry, and the keyboard cannot reach it.
+            win.view.menuFor(win.swapA);
+            return win.next("mdNoEntry");
+        }
+        case "mdNoEntry": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the menu of the voice note");
+            for (let i = 0; i < m.count; ++i) {
+                const item = m.itemAt(i);
+                if (item && item.objectName === "menuSaveMarkdown" && (item.visible || item.enabled)) return win.fail("the voice note's menu has the entry on");
+            }
+            m.close();
+            return win.next("mdSelStart");
+        }
+        // ---- Save as Markdown… of the selection (M2c): the bar's button, its states, the file, the notice ----
+        case "mdSelStart": {
+            const rows = win.collect(win.view.rowList.contentItem, c => c.messageId !== undefined && c.blocks !== undefined && c.actions !== undefined && c.visible && c.blocks.length > 0, []);
+            if (rows.length < 3) return win.later("three rows to select (" + rows.length + ")");
+            win.mdIds = rows.slice(0, 3).map(r => r.messageId);
+            // The mode on and nothing selected.
+            App.timeline.selectStart(win.mdIds[0]);
+            App.timeline.selectToggle(win.mdIds[0]);
+            return win.next("mdSelNone");
+        }
+        case "mdSelNone": {
+            if (!App.timeline.selecting || App.timeline.selectedCount !== 0) return win.later("an empty selection");
+            const b = win.find(win.contentItem, c => c.objectName === "selectionMarkdown" && c.visible);
+            if (!b) return win.later("the bar's Save as Markdown… button");
+            if (b.text !== "Save as Markdown…") return win.fail("the button says " + b.text);
+            if (b.enabled) return win.fail("the button is on at none selected");
+            if (b.Accessible.description !== "Select at least one message to save.") return win.fail("the reason is " + b.Accessible.description);
+            App.timeline.selectToggle(win.mdIds[0]);
+            App.timeline.exportOff = "This chat cannot be saved.";
+            return win.next("mdSelRefused");
+        }
+        case "mdSelRefused": {
+            const b = win.find(win.contentItem, c => c.objectName === "selectionMarkdown" && c.visible);
+            if (!b || App.timeline.selectedCount !== 1) return win.later("one selected in a refused chat");
+            if (b.enabled) return win.fail("the button is on in a refused chat");
+            if (b.Accessible.description !== "This chat cannot be saved.") return win.fail("the reason is " + b.Accessible.description);
+            App.timeline.exportOff = "";
+            App.timeline.selectToggle(win.mdIds[1]);
+            App.timeline.selectToggle(win.mdIds[2]);
+            return win.next("mdSelClick");
+        }
+        case "mdSelClick": {
+            const b = win.find(win.contentItem, c => c.objectName === "selectionMarkdown" && c.visible);
+            if (!b || App.timeline.selectedCount !== 3 || !b.enabled) return win.later("the button on at three selected");
+            win.dialogsBefore = win.saveDialogsOpened;
+            win.clickItem(b);
+            return win.next("mdSelDialog");
+        }
+        case "mdSelDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the selection's dialog");
+            if (dlg.folder || dlg.message !== -1) return win.fail("the dialog is for " + dlg.message);
+            if (dlg.heading !== "Save as Markdown" || dlg.suffix !== undefined) return win.fail("the dialog says " + dlg.heading + " / " + dlg.suffix);
+            if (JSON.stringify(dlg.filters) !== JSON.stringify(["Markdown (*.md)"])) return win.fail("the filters are " + JSON.stringify(dlg.filters));
+            win.mdName = win.pathOf(dlg.suggested).split("/").pop();
+            if (!/^.+ \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.md$/.test(win.mdName)) return win.fail("the name is " + win.mdName);
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT8 + "/" + win.mdName);
+            return win.next("mdSelSaved");
+        }
+        case "mdSelSaved": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice after the selection's save");
+            if (win.noticeText !== "Saved “" + win.mdName + "”") return win.fail("the notice says " + win.noticeText);
+            if (win.noticeAction !== "Show in Folder") return win.fail("the notice's button says " + win.noticeAction);
+            if (!App.timeline.selecting || App.timeline.selectedCount !== 3) return win.fail("the selection mode did not stay on");
+            const text = win.readFile(OUT8 + "/" + win.mdName);
+            if (text.slice(0, 3) !== "#" + "# " || !text.endsWith("\n") || text.endsWith("\n\n")) return win.fail("the file does not start with a date line and end in one newline");
+            if (/^## (Today|Yesterday)/m.test(text)) return win.fail("a relative date line");
+            const headers = text.split("\n").filter(l => /^#{3} (.*, )?\d\d:\d\d$/.test(l));
+            if (headers.length < 3) return win.fail("only " + headers.length + " header lines");
+            const strip = t => t.replace(/[\\*_~`|\s]/g, "");
+            const all = strip(text);
+            for (const id of win.mdIds) {
+                const d = win.delegate(id);
+                if (!d) continue;
+                for (const blk of d.blocks) {
+                    if (blk.type === "text" && !blk.more && !all.includes(strip(blk.plain))) return win.fail("a selected text is not in the file");
+                    if (blk.type === "file" && !all.includes(strip(blk.name))) return win.fail("a selected file's name is not in the file");
+                }
+            }
+            App.timeline.selectClear();
+            return win.next("mdGoneSelStart");
+        }
+        // The selection's file is read again at accept (M2): a message deleted while the dialog stands is
+        // written as its placeholder, never as the text the button saw. The typed name has no extension:
+        // the file is `<name>.md`.
+        case "mdGoneSelStart": {
+            if (App.timeline.selecting) return win.later("the selection mode to end");
+            // A message of our own, sent now: the one that is deleted for everyone later.
+            if (!win.mdSent) {
+                if (!App.composer.send(MEDIA, "synthetic invoice to be deleted")) return win.fail("send refused: " + App.composer.error);
+                win.mdSent = true;
+            }
+            const text = c => c.messageId !== undefined && c.actions !== undefined && c.blocks !== undefined && c.visible && c.blocks.some(b => b.type === "text" && !b.more);
+            const doomed = win.collect(win.view.rowList.contentItem, c => text(c) && c.actions.deleteForEveryone === true && c.blocks.some(b => b.plain === "synthetic invoice to be deleted"), []);
+            if (doomed.length === 0) return win.later("the sent message, ready to be deleted for everyone");
+            const others = win.collect(win.view.rowList.contentItem, c => text(c) && c.messageId !== doomed[0].messageId, []);
+            if (others.length < 2) return win.later("two more rows to select");
+            win.mdDoomed = doomed[0].messageId;
+            win.mdDoomedText = doomed[0].blocks.find(b => b.type === "text").plain;
+            win.mdIds = [win.mdDoomed, others[0].messageId, others[1].messageId];
+            App.timeline.selectStart(win.mdIds[0]);
+            App.timeline.selectToggle(win.mdIds[1]);
+            App.timeline.selectToggle(win.mdIds[2]);
+            return win.next("mdGoneSelClick");
+        }
+        case "mdGoneSelClick": {
+            const b = win.find(win.contentItem, c => c.objectName === "selectionMarkdown" && c.visible);
+            if (!b || App.timeline.selectedCount !== 3 || !b.enabled) return win.later("the button on at three selected (gone)");
+            win.dialogsBefore = win.saveDialogsOpened;
+            win.clickItem(b);
+            return win.next("mdGoneSelDialog");
+        }
+        case "mdGoneSelDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the selection's dialog (gone)");
+            win.mdDialog = dlg;
+            App.deleteMessage(win.mdDoomed, true);
+            return win.next("mdGoneSelDeleted");
+        }
+        case "mdGoneSelDeleted": {
+            const d = win.delegate(win.mdDoomed);
+            if (!d || d.blocks.some(b => b.type === "text")) return win.later("the row to turn into its placeholder");
+            win.noticesBefore = win.noticeCount;
+            win.answer(win.mdDialog, OUT9 + "/transcript");
+            return win.next("mdGoneSelSaved");
+        }
+        case "mdGoneSelSaved": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice after the accept");
+            if (win.noticeText !== "Saved “transcript.md”") return win.fail("the notice says " + win.noticeText);
+            const text = win.readFile(OUT9 + "/transcript.md");
+            const strip = t => t.replace(/[\\*_~`|\s]/g, "");
+            if (strip(text).includes(strip(win.mdDoomedText))) return win.fail("the file holds the text of the message deleted while the dialog stood");
+            if (!/deleted/i.test(text)) return win.fail("the file holds no placeholder for the deleted message");
+            const headers = text.split("\n").filter(l => /^#{3} (.*, )?\d\d:\d\d$/.test(l));
+            if (headers.length !== 3) return win.fail(headers.length + " header lines, three messages were selected");
+            App.timeline.selectClear();
+            return win.next("mdSelRefusedStart");
+        }
+        // The chat turns refused while the selection's dialog stands: the refused notice, nothing written.
+        case "mdSelRefusedStart": {
+            if (App.timeline.selecting) return win.later("the selection mode to end (refused)");
+            App.timeline.selectStart(win.mdIds[1]);
+            App.timeline.selectToggle(win.mdIds[2]);
+            return win.next("mdSelRefusedClick");
+        }
+        case "mdSelRefusedClick": {
+            const b = win.find(win.contentItem, c => c.objectName === "selectionMarkdown" && c.visible);
+            if (!b || App.timeline.selectedCount !== 2 || !b.enabled) return win.later("the button on at two selected");
+            win.dialogsBefore = win.saveDialogsOpened;
+            win.clickItem(b);
+            return win.next("mdSelRefusedDialog");
+        }
+        case "mdSelRefusedDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the selection's dialog (refused)");
+            App.timeline.exportOff = "This chat cannot be saved.";
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT7 + "/selection-refused.md");
+            return win.next("mdSelRefusedNotice");
+        }
+        case "mdSelRefusedNotice": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice for the selection in a chat that turned");
+            if (win.noticeText !== "Could not save the message: this chat does not allow saving.") return win.fail("the notice says " + win.noticeText);
+            App.timeline.exportOff = "";
+            App.timeline.selectClear();
+            win.openConversation(READMORE_CHAT);
+            return win.next("mdLongStart");
+        }
+        // A text longer than "Read more" shows is whole in the file.
+        case "mdLongStart": {
+            if (win.chatPage === null || App.timeline.conversationId !== READMORE_CHAT || App.timeline.loading) return win.later("the chat of the long text");
+            const rows = win.collect(win.view.rowList.contentItem, c => c.messageId !== undefined && c.blocks !== undefined && c.blocks.length > 0 && c.blocks[0].type === "text" && c.blocks[0].plain.length > 1000 && c.visible, []);
+            if (rows.length === 0) return win.later("the long row");
+            const d = rows[0];
+            if (!d.blocks[0].more) return win.fail("the long text is not cut");
+            if (d.actions.saveMarkdown !== true) return win.fail("the long text offers no Save as Markdown: " + JSON.stringify(d.actions));
+            win.target = d.messageId;
+            win.mdFull = d.blocks[0].plain.length;
+            win.view.menuFor(win.target);
+            return win.next("mdLongMenu");
+        }
+        case "mdLongMenu": {
+            const m = win.view.messageMenu;
+            if (!m.visible) return win.later("the long text's menu");
+            const entry = win.menuEntry("menuSaveMarkdown");
+            if (!entry) return win.fail("no entry on the long text");
+            win.dialogsBefore = win.saveDialogsOpened;
+            entry.triggered();
+            m.close();
+            return win.next("mdLongDialog");
+        }
+        case "mdLongDialog": {
+            const dlg = win.dialog();
+            if (!dlg || win.saveDialogsOpened <= win.dialogsBefore) return win.later("the long text's dialog");
+            win.noticesBefore = win.noticeCount;
+            win.answer(dlg, OUT6 + "/long.md");
+            return win.next("mdLongSaved");
+        }
+        case "mdLongSaved": {
+            if (win.noticeCount <= win.noticesBefore) return win.later("the notice for the long text");
+            const text = win.readFile(OUT6 + "/long.md");
+            if (text.length < win.mdFull) return win.fail("the file holds " + text.length + " characters of the text's " + win.mdFull);
             return win.next("done");
         }
         case "done":
@@ -479,7 +897,20 @@ fn main() -> ExitCode {
 fn parent() -> ExitCode {
     let base = std::env::temp_dir().join(format!("kourier-save-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    for dir in ["home", "config", "Downloads", "out1", "out2", "out3"] {
+    for dir in [
+        "home",
+        "config",
+        "Downloads",
+        "out1",
+        "out2",
+        "out3",
+        "out4",
+        "out5",
+        "out6",
+        "out7",
+        "out8",
+        "out9",
+    ] {
         std::fs::create_dir_all(base.join(dir)).expect("a directory");
     }
     std::fs::write(base.join("config/kdeglobals"), "[KDE]\n").expect("kdeglobals");
@@ -505,6 +936,8 @@ fn parent() -> ExitCode {
         .env("QT_QPA_PLATFORM", "offscreen")
         // What the script says when it fails must reach the test's output.
         .env("QT_FORCE_STDERR_LOGGING", "1")
+        // The script reads the Markdown files it had saved.
+        .env("QML_XHR_ALLOW_FILE_READ", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -551,6 +984,9 @@ fn child(base: &Path) -> ExitCode {
     let fixture = handle.fixture().expect("fixture mode");
     let media = fixture.media_conversation.expect("the media chat");
     let albums = fixture.albums_conversation.expect("the albums chat");
+    let readmore = fixture
+        .readmore_conversation
+        .expect("the chat with a long text");
     let remote = fixture
         .unavailable_conversation
         .expect("the chat of attachments that cannot be had");
@@ -567,10 +1003,17 @@ fn child(base: &Path) -> ExitCode {
         .replace("MEDIA", &media.0.to_string())
         .replace("ALBUMS", &albums.0.to_string())
         .replace("REMOTE", &remote.0.to_string())
+        .replace("READMORE_CHAT", &readmore.0.to_string())
         .replace("DOWNLOADS", &format!("{:?}", path("Downloads")))
         .replace("OUT1", &format!("{:?}", path("out1")))
         .replace("OUT2", &format!("{:?}", path("out2")))
-        .replace("OUT3", &format!("{:?}", path("out3")));
+        .replace("OUT3", &format!("{:?}", path("out3")))
+        .replace("OUT4", &format!("{:?}", path("out4")))
+        .replace("OUT5", &format!("{:?}", path("out5")))
+        .replace("OUT6", &format!("{:?}", path("out6")))
+        .replace("OUT7", &format!("{:?}", path("out7")))
+        .replace("OUT8", &format!("{:?}", path("out8")))
+        .replace("OUT9", &format!("{:?}", path("out9")));
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         kourier_qt::install_image_provider(engine.as_mut());
@@ -704,6 +1147,44 @@ fn look_at_the_folders(base: &Path) -> Result<(), String> {
     // about, was not replaced (H1 of the review).
     if std::fs::read(base.join("out3").join(MINE)).map_err(|e| e.to_string())? != MINE_BYTES {
         return Err("a typed name replaced the file of its cleaned form".into());
+    }
+    // Save as Markdown…: the same message twice, byte for byte, one file each; the long text whole; and
+    // nothing where the row was gone or the chat refused. Plain files: no executable bit, no hidden file.
+    let one = |dir: &str| -> Result<Vec<u8>, String> {
+        let files = list(dir);
+        if files.len() != 1
+            || !files[0].0.ends_with(".md")
+            || files[0].1.permissions().mode() & 0o111 != 0
+        {
+            return Err(format!("{dir} holds {:?}", names(&files)));
+        }
+        std::fs::read(base.join(dir).join(&files[0].0)).map_err(|e| e.to_string())
+    };
+    let (first_md, second_md) = (one("out4")?, one("out5")?);
+    if first_md != second_md || !first_md.ends_with(b"\n") || first_md.ends_with(b"\n\n") {
+        return Err("the two saves of one message differ, or do not end in one newline".into());
+    }
+    if names(&list("out6")) != ["long.md"] || one("out6")?.len() < 1000 {
+        return Err(format!("the long text wrote {:?}", names(&list("out6"))));
+    }
+    // The selection's file (M2c): one plain .md file, a transcript that starts with a date line.
+    let transcript = one("out8")?;
+    if !transcript.starts_with(b"## ")
+        || !transcript.ends_with(b"\n")
+        || transcript.ends_with(b"\n\n")
+    {
+        return Err("the selection's file is not a transcript".into());
+    }
+    // The accept of the selection with no extension typed: `<name>.md`, a plain file, no other.
+    one("out9")?;
+    if names(&list("out9")) != ["transcript.md"] {
+        return Err(format!("out9 holds {:?}", names(&list("out9"))));
+    }
+    if !list("out7").is_empty() {
+        return Err(format!(
+            "a refused or gone save wrote {:?}",
+            names(&list("out7"))
+        ));
     }
     // "Show in Folder" reached the seam with the file.
     let shown = SHOWN.lock().expect("the record").clone();

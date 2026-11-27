@@ -75,7 +75,9 @@ pub fn set_about_data(info: &AboutInfo, desktop_file_name: &str) {
 /// What KDE provides for a Kirigami application inside and outside Plasma
 /// (`KirigamiAppDefaults::apply`): the Qt Quick Controls style when neither the platform theme
 /// nor `QT_QUICK_CONTROLS_STYLE` chose one, Breeze as the fallback icon theme, a colour scheme
-/// that follows the desktop; and the window icon by the theme name `icon_name`. Right after
+/// that follows the desktop; Kourier's own action icons (`icons/breeze/actions/16`, `Icons.qml`)
+/// as the icon theme's fallback search path; and the window icon by the theme name `icon_name`.
+/// Right after
 /// the application object was created, and after [`set_about_data`]: Kirigami Add-ons start
 /// KCrash by themselves when the application data changes after this call, and a run that
 /// must show no crash dialog (a test, a screenshot) would get one.

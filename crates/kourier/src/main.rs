@@ -25,13 +25,13 @@ const USAGE: &str = "usage: kourier [--version] [--profile=<name>] [--background
 const USAGE: &str =
     "usage: kourier [--version] [--profile=<name>] [--background] [--fixture | --fixture-link] \
 [--page=<welcome|link|qr|list|chat|history|settings|drawer|media|viewer|compose|files|album|\
-albumviewer|viewerzoom|revisions|compact|quotes|menu|react|reactions|edit|reply|delete|timer|placeholders|\
+albumviewer|viewerzoom|viewerfull|viewertab|revisions|compact|quotes|menu|react|reactions|edit|reply|delete|timer|placeholders|\
 offline|loggedout|challenge|clock|originals|timercustom|clearchat|mediamenu|deleteattachment|\
 folder|folderfiles|folderzip|expiry|readmore|about|calls|unavailable|transferwait|\
 transferdownload|transferread|transferupdate|transferbanner|transferfailed|transferask|\
 networks|appearance|filters|filteredit|highlight|regexsearch|warisk|waqr|waphone|wacode|thqr|themoji|tgwarn|tgqr|tgcode|tgpassword|wahistory|waban|\
 walock|waoff|wafailed|walost|uploading|uploadfile|archive|person|group|groupadmin|chatmedia|safety|safetychanged|share|timerpending|save|location|\
-locationmany|locationnever|accounts|accountsdrawer|rowmenu|rowmenuoff|rowmenumuted|mutemenu|muteuntil|chatmenu|chatmenuoff|searchresults|searchchat|searchindexing|emojipicker|emojisearch|hoverpins|model3d|model3dviewer|select|exportdialog|exportdone|forward|forwardcard|split|splitnarrow|splitpick>] \
+locationmany|locationnever|accounts|accountsdrawer|rowmenu|rowmenuoff|rowmenumuted|mutemenu|muteuntil|chatmenu|chatmenuoff|searchresults|searchtab|searchchat|searchindexing|emojipicker|emojisearch|hoverpins|model3d|model3dviewer|select|exportdialog|exportdone|forward|forwardcard|split|splitnarrow|splitpick|tabs|grid|sideright|settingstab|persontab>] \
 [--fixture-transfer=<walk|declined|wait|download|read|link-again|update-app|corrupt|too-large|\
 download-failed|internal>] [--fixture-send=<slow|keys|members|retry|uploading>] \
 [--fixture-network=<fake|whatsapp|threema|telegram>] [--screenshot=<png>] \
@@ -470,7 +470,9 @@ fn start_options(args: &Args) -> Result<StartOptions, String> {
             // The old rows of the search pages (G1j): the word the pages look for, one row in Hebrew.
             search_rows: matches!(
                 page,
-                Some("searchresults" | "searchchat" | "searchindexing" | "regexsearch")
+                Some(
+                    "searchresults" | "searchtab" | "searchchat" | "searchindexing" | "regexsearch"
+                )
             ),
             // `searchindexing` holds the index at its first backfill batch (G1j).
             search_filling: page == Some("searchindexing"),

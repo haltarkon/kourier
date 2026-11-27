@@ -36,6 +36,10 @@ Delegates.RoundedItemDelegate {
     required property string senderAvatarUrl
     // One chat is searched: the sender is the row's title.
     property bool oneChat: false
+    // How many lines the snippet may take (the side area's row: one; the Search tab's: three, wrapped).
+    property int snippetLines: 1
+    // The tab's list marks the row its keyboard is on (its rows hold no focus of their own).
+    property bool current: false
 
     // An icon before the line (a file's name), else empty.
     readonly property string lineIcon: root.model.icon ?? ""
@@ -67,8 +71,8 @@ Delegates.RoundedItemDelegate {
         tint: root.tint
         tinted: root.tinted
         wash: root.wash
-        focused: root.activeFocus
-        framed: root.activeFocus
+        focused: root.activeFocus || root.current
+        framed: root.activeFocus || root.current
     }
 
     contentItem: RowLayout {
@@ -163,7 +167,8 @@ Delegates.RoundedItemDelegate {
                     text: root.snippetHtml
                     textFormat: Text.StyledText
                     elide: Text.ElideRight
-                    maximumLineCount: 1
+                    wrapMode: root.snippetLines > 1 ? Text.Wrap : Text.NoWrap
+                    maximumLineCount: root.snippetLines
                     color: root.quiet
                     Layout.fillWidth: true
                 }

@@ -380,6 +380,30 @@ pub(crate) fn copy(f: &Facts<'_>) -> bool {
     f.deleted.is_none() && f.has_text
 }
 
+/// Whether "Save as Markdown…" is offered for the message ([`MessageActions::save_markdown`], M2b):
+/// not a tombstone, not view-once (load-bearing on WhatsApp, whose map keeps the media with
+/// `view_once` set), a `Text` or a `Media` body with text to write (a sticker's caption is drawn
+/// by no text block, so it does not count; a `Media` with no caption has nothing), and no file
+/// that is the cut rest of a long text (the row stays until the rest is joined, so the file would
+/// be cut without a word). It implies [`copy`]. THE one rule for the flag and for the check
+/// when the dialog is accepted. Whether the CHAT allows saving is [`may_export_chat`]'s, asked
+/// by the UI on top. A disappearing message is allowed, as Copy Text is.
+pub(crate) fn save_markdown(
+    deleted: Option<&str>,
+    view_once: bool,
+    body: &kourier_model::Body,
+) -> bool {
+    use kourier_model::Body;
+    if deleted.is_some() || view_once || !has_text(body) {
+        return false;
+    }
+    match body {
+        Body::Text(_) => true,
+        Body::Media { attachments, .. } => !attachments.iter().any(|a| a.long_text),
+        _ => false,
+    }
+}
+
 /// The attachments of a message whose Download asks the other device
 /// ([`MessageActions::ask_attachments`]): `can` is the message's part of `Apply::can_ask`
 /// (account linked, network can ask, message named, not view-once, a chat and an author with
@@ -679,6 +703,9 @@ pub(crate) fn all(f: &Facts<'_>, now: i64) -> MessageActions {
         ask_attachments: Vec::new(),
         // Needs the attachments' rows too: the timeline query sets it ([`save_attachments`]).
         save_attachments: Vec::new(),
+        // Needs the body's kind and attachments and the view-once flag: the timeline query sets it
+        // ([`save_markdown`]).
+        save_markdown: false,
         // Needs the outbox row and the stored floor: the timeline query sets it ([`retry`]).
         retry: false,
         // Need the body and the conversation's kind: the timeline query sets them
@@ -1639,6 +1666,77 @@ mod tests {
             ..Attachment::default()
         }]);
         assert!(save_attachments(None, false, false, &nameless).is_empty());
+    }
+
+    /// "Save as Markdown…" (M2b): every body kind, a caption or none, a cut long text, a tombstone,
+    /// view-once; and it implies Copy Text.
+    #[test]
+    fn save_markdown_by_body() {
+        use kourier_model::{Attachment, AttachmentId, Body, Text};
+        let text = |s: &str| Text::plain(s);
+        let file = |long_text| Attachment {
+            id: Some(AttachmentId(1)),
+            long_text,
+            ..Attachment::default()
+        };
+        let media = |files: Vec<Attachment>, caption: Option<Text>| Body::Media {
+            attachments: files,
+            caption,
+        };
+        let bodies: Vec<(&str, Body, bool)> = vec![
+            ("text", Body::Text(text("hi")), true),
+            ("empty text", Body::Text(text("  ")), false),
+            ("caption", media(vec![file(false)], Some(text("hi"))), true),
+            ("no caption", media(vec![file(false)], None), false),
+            (
+                "blank caption",
+                media(vec![file(false)], Some(text(" "))),
+                false,
+            ),
+            (
+                "a cut long text",
+                media(vec![file(true)], Some(text("hi"))),
+                false,
+            ),
+            (
+                "a file beside a cut long text",
+                media(vec![file(false), file(true)], Some(text("hi"))),
+                false,
+            ),
+            (
+                "sticker with a caption",
+                Body::Sticker(Box::new(Attachment {
+                    caption: Some(text("hi")),
+                    ..file(false)
+                })),
+                false,
+            ),
+            ("sticker", Body::Sticker(Box::new(file(false))), false),
+        ];
+        let f = features();
+        for (what, body, want) in &bodies {
+            assert_eq!(save_markdown(None, false, body), *want, "{what}");
+            // The flag implies Copy Text, so `MessageRow::any` needs no term of its own.
+            for deleted in [None, Some("ForMe"), Some("ForEveryone")] {
+                for view_once in [false, true] {
+                    if save_markdown(deleted, view_once, body) {
+                        let facts = Facts {
+                            deleted,
+                            has_text: has_text(body),
+                            ..own(&f)
+                        };
+                        assert!(copy(&facts), "{what}: save_markdown implies copy");
+                    }
+                }
+            }
+        }
+        let body = Body::Text(text("hi"));
+        assert!(!save_markdown(Some("ForEveryone"), false, &body), "deleted");
+        assert!(
+            !save_markdown(Some("ForMe"), false, &body),
+            "deleted for me"
+        );
+        assert!(!save_markdown(None, true, &body), "view-once");
     }
 
     /// "Send Again" has one rule for the flag and the command: a reach-out refusal stops it,

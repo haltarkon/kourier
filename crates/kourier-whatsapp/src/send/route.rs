@@ -10,7 +10,7 @@
 //! | Core kind | When | Shape |
 //! |---|---|---|
 //! | `Image` (not `image/gif`) | at most [`PICTURE_LIMIT`]; cleaned by `kourier_media::clean_still`, its cleaned bytes decode and are at most [`MEDIA_LIMIT`] | image (re-encoded: G7, G7b) |
-//! | `Image` | larger (streamed untouched), not a cleaned type (HEIC, AVIF: as it is), only stripped (it does not decode) or a larger cleaned picture | document |
+//! | `Image` | larger (streamed untouched), not a cleaned type (HEIC, AVIF: as it is), only stripped (it does not decode), animated (a WebP or APNG, cleaned and kept animated) or a larger cleaned picture | document |
 //! | `Video` / `Audio` in MP4 (`video/mp4`, `audio/mp4`) | at most [`MEDIA_LIMIT`]; the box walk finds a video track in `avc1`/`avc3` | video |
 //! | the same | no video track, the first sound track `mp4a` | audio (`audio/mp4`) |
 //! | the same | any other codec, no track that reads, larger | document |

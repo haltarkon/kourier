@@ -85,6 +85,12 @@ MainWindow {
     // `last`: the drawer's entry of the account.
     property Item entry: null
 
+    // The accounts panel of the side area's Accounts view (L6b: the wide forms have no drawer); the view is shown first.
+    function sidePanel(): Item {
+        win.showSide("accounts");
+        const v = win.find(win.contentItem, c => c.objectName === "accountsView");
+        return v !== null ? v.panel : null;
+    }
     function fail(msg: string): void {
         console.error("FAIL [" + mode + "/" + step + "]: " + msg);
         Qt.exit(1);
@@ -164,7 +170,7 @@ MainWindow {
     // run. A positioner (`Column`) drops a removed child at once.
     function entriesOutsideLayouts(): bool {
         const entries = [];
-        win.findAll(win.globalDrawer.contentItem, i => i.menuAccount > 0, entries);
+        win.findAll(win.sidePanel(), i => i.menuAccount > 0, entries);
         if (entries.length === 0) {
             win.fail("no account entry in the drawer");
             return false;
@@ -184,7 +190,7 @@ MainWindow {
         if (!win.entriesOutsideLayouts()) return;
         win.asks += 1;
         if (win.mode === "last" || win.mode === "nohover" || win.mode === "hidden") {
-            const entry = win.find(win.globalDrawer.contentItem, i => i.menuAccount === win.target && i.visible);
+            const entry = win.find(win.sidePanel(), i => i.menuAccount === win.target && i.visible);
             if (entry === null) return win.fail("no drawer entry of the account");
             win.entry = entry;
             if (win.mode === "hidden") {
@@ -198,16 +204,16 @@ MainWindow {
                 // the entry was never told: no hover, no focus, so no menu exists yet (the
                 // start may have made one; it is taken away).
                 entry.hoverEnabled = false;
-                const old = win.globalDrawer.accountMenu;
-                win.globalDrawer.accountMenu = null;
-                win.globalDrawer.menuWanted = false;
+                const old = win.sidePanel().accountMenu;
+                win.sidePanel().accountMenu = null;
+                win.sidePanel().menuWanted = false;
                 if (old !== null) old.destroy();
             }
             // The pointer comes over the entry before its right click, as a user's does.
             if (!win.ev.mouseMove(entry, entry.width / 2, entry.height / 2, -1, Qt.NoButton, Qt.NoModifier)) return win.fail("no pointer event");
             if (win.mode === "nohover") {
                 if (entry.hovered) return win.fail("the entry is hovered");
-                if (win.globalDrawer.accountMenu !== null) return win.fail("the menu was made before anything asked for it (entry focus " + entry.activeFocus + ", hovered " + entry.hovered + ", hoverEnabled " + entry.hoverEnabled + ")");
+                if (win.sidePanel().accountMenu !== null) return win.fail("the menu was made before anything asked for it (entry focus " + entry.activeFocus + ", hovered " + entry.hovered + ", hoverEnabled " + entry.hoverEnabled + ")");
             }
             win.next("hovered");
             return;
@@ -297,7 +303,8 @@ MainWindow {
             win.ask();
             return;
         case "drawer":
-            if (!win.globalDrawer.rail) return win.fail("the drawer is no rail in a wide window");
+            win.showSide("accounts");
+            if (!win.accountsShownNow || !win.sidePanel().entryList().every(e => e.visible)) return win.later("the Accounts view in a wide window");
             win.quiet += 1;
             if (win.quiet < 10) return;
             win.ask();
@@ -310,7 +317,7 @@ MainWindow {
             win.next("keymenu");
             return;
         case "keymenu": {
-            const menu = win.globalDrawer.accountMenu;
+            const menu = win.sidePanel().accountMenu;
             if (menu === null || !menu.opened) return win.later("the menu opens on the Menu key");
             win.quiet += 1;
             if (win.quiet < 8) return;
@@ -333,8 +340,8 @@ MainWindow {
             win.next("menu");
             return;
         case "menu": {
-            const menu = win.globalDrawer.accountMenu;
-            if (menu === null || !menu.opened) return win.later("the account's menu (made " + (menu !== null) + ", wanted " + win.globalDrawer.menuWanted + ", visible " + (menu !== null && menu.visible) + ")");
+            const menu = win.sidePanel().accountMenu;
+            if (menu === null || !menu.opened) return win.later("the account's menu (made " + (menu !== null) + ", wanted " + win.sidePanel().menuWanted + ", visible " + (menu !== null && menu.visible) + ")");
             const item = win.find(menu.contentItem, i => i.objectName === "drawer-remove-account");
             if (item === null || !item.visible || item.width === 0) return win.later("the menu's Remove Account…");
             // The menu has its size (a menu popped up in the moment it was made can stay the

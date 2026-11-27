@@ -6,6 +6,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QPair>
 #include <QtGui/QCursor>
+#include <QtQml/QJSEngine>
 #include <QtGui/QFont>
 #include <QtGui/QImage>
 #include <QtGui/QTextBlock>
@@ -168,6 +169,13 @@ int attachmentPictures(QObject* window)
         return -1;
     }
     return attachmentPicturesBelow(quickWindow->contentItem());
+}
+
+void keepOwnership(QObject* object)
+{
+    if (object) {
+        QJSEngine::setObjectOwnership(object, QJSEngine::CppOwnership);
+    }
 }
 
 int grabIfStable(QObject* window, const QString& path)

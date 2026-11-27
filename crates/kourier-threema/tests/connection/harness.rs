@@ -772,15 +772,19 @@ impl H {
         self.violations_checked();
     }
 
-    /// Waits (a wall BOUND) until the fake's mediator finished the handshake of this device (it
-    /// sent `ServerInfo`); that connection. The actor reads `ServerInfo` a moment later.
+    /// Waits (a wall BOUND) until the fake's mediator finished the handshake of this device on the
+    /// newest connection (it sent `ServerInfo`); that connection, which may be CLOSED already: the
+    /// actor's thread can read `ServerInfo`, send and be closed by the server before this thread
+    /// looks, and the reconnect then waits on the stopped fake clock (the strike of 2026-11-20).
     pub async fn wait_connected(&self) -> ConnId {
         let net = self.net();
         assert!(
-            net.wait(|| net.connected(DEVICE).is_some(), WALL).await,
+            net.wait(|| net.newest_logged_in(DEVICE).is_some(), WALL)
+                .await,
             "this device never finished the D2M handshake"
         );
-        self.conn()
+        net.newest_logged_in(DEVICE)
+            .expect("the newest connection finished the handshake")
     }
 
     /// The actor ended by itself with `Exit::Failed(_)` (a panicked connection task, P-L8); then the

@@ -1885,7 +1885,7 @@ async fn query_tokens_typing_and_notification_focus() {
         .send(UiCommand::SetPresence {
             focused: true,
             visible: Some(alice_conv),
-            beside: None,
+            shown: Vec::new(),
         })
         .expect("send");
     let clock = env.clock.clone();
@@ -1931,25 +1931,36 @@ async fn query_tokens_typing_and_notification_focus() {
     env.stop().await;
 }
 
-/// Split view: a chat shown BESIDE the open one is quiet while the window has the focus, and
-/// announces as usual when it has not (the notification rule only; presence is the open chat's).
-/// A third chat, shown nowhere, is the barrier: it always notifies, and comes last.
-async fn notified_with_beside(
+/// Panes: the chats SHOWN beside the open one are quiet while the window has the focus, and
+/// announce as usual when it has not (the notification rule only; presence is the open chat's).
+/// The last chat, shown nowhere, is the barrier: it always notifies, and comes last.
+/// `n_shown` chats are shown besides alice's.
+async fn notified_with_shown(
     focused: bool,
+    n_shown: usize,
 ) -> (
     Vec<kourier_model::ConversationId>,
     kourier_model::ConversationId,
 ) {
     let me = uid("aci:00000000-0000-4000-8000-0000000000aa");
-    let alice = uid("aci:00000000-0000-4000-8000-0000000a11ce");
-    let bob = uid("aci:00000000-0000-4000-8000-000000000b0b");
-    let carol = uid("aci:00000000-0000-4000-8000-0000000ca201");
-    let keys: Vec<_> = [&alice, &bob, &carol]
+    let users: Vec<_> = [
+        "aci:00000000-0000-4000-8000-0000000a11ce",
+        "aci:00000000-0000-4000-8000-000000000b0b",
+        "aci:00000000-0000-4000-8000-0000000d4e01",
+        "aci:00000000-0000-4000-8000-0000000ca201",
+    ]
+    .iter()
+    .enumerate()
+    // alice, the shown ones, the barrier last.
+    .filter(|(i, _)| *i <= n_shown || *i == 3)
+    .map(|(_, u)| uid(u))
+    .collect();
+    let keys: Vec<_> = users
         .iter()
-        .map(|u| kourier_model::ConvKey::Direct((*u).clone()))
+        .map(|u| kourier_model::ConvKey::Direct(u.clone()))
         .collect();
     let t = |n: i64| scripts::T0 + n * 1000;
-    let mut script = Script::new("beside", vec![me]).deliver(
+    let mut script = Script::new("shown", vec![me]).deliver(
         keys.iter()
             .map(|k| {
                 BackendEvent::ConversationUpsert(kourier_model::ConversationPatch::new(k.clone()))
@@ -1959,7 +1970,7 @@ async fn notified_with_beside(
     script = script
         .step(Step::WaitAcked)
         .step(Step::Sleep(Duration::from_secs(10)));
-    for (n, (k, u)) in keys.iter().zip([&alice, &bob, &carol]).enumerate() {
+    for (n, (k, u)) in keys.iter().zip(&users).enumerate() {
         let n = n as i64 + 1;
         script = script.deliver(vec![BackendEvent::Message(scripts::remote(
             k,
@@ -1973,8 +1984,9 @@ async fn notified_with_beside(
     env.handle.send(UiCommand::UiReady).expect("send");
     let _account = add_linked(&mut env).await;
     let env_ref = &env;
-    eventually("three conversations", WAIT, || async move {
-        env_ref.conversations().await.len() == 3
+    let count = users.len();
+    eventually("conversations", WAIT, || async move {
+        env_ref.conversations().await.len() == count
     })
     .await;
     let convs = env.conversations().await;
@@ -1985,12 +1997,15 @@ async fn notified_with_beside(
             .expect("conversation")
             .id
     };
-    let (alice_conv, bob_conv, carol_conv) = (of(&alice), of(&bob), of(&carol));
+    let ids: Vec<_> = users.iter().map(of).collect();
+    let barrier = *ids.last().expect("barrier");
+    let mut shown: Vec<_> = ids[1..=n_shown].to_vec();
+    shown.sort();
     env.handle
         .send(UiCommand::SetPresence {
             focused,
-            visible: Some(alice_conv),
-            beside: Some(bob_conv),
+            visible: Some(ids[0]),
+            shown,
         })
         .expect("send");
     let clock = env.clock.clone();
@@ -2002,26 +2017,42 @@ async fn notified_with_beside(
     tokio::time::sleep(Duration::from_millis(50)).await;
     env.clock.advance_to_next();
     let mut notified = Vec::new();
-    env.event("carol's message notified", |e| match e {
+    env.event("the barrier's message notified", |e| match e {
         UiEvent::Notify(n) => {
             notified.push(n.conv);
-            (n.conv == carol_conv).then_some(())
+            (n.conv == barrier).then_some(())
         }
         _ => None,
     })
     .await;
     env.stop().await;
-    (notified, carol_conv)
+    (notified, barrier)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_beside_the_open_one_is_quiet_only_while_focused() {
-    let (focused, carol) = notified_with_beside(true).await;
+    let (focused, carol) = notified_with_shown(true, 1).await;
     assert_eq!(focused, [carol], "both shown chats are quiet while focused");
-    let (away, _) = notified_with_beside(false).await;
+    let (away, _) = notified_with_shown(false, 1).await;
     assert_eq!(
         away.len(),
         3,
+        "a window without focus announces all: {away:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_shown_chats_are_quiet_while_focused_and_a_third_notifies() {
+    let (focused, barrier) = notified_with_shown(true, 2).await;
+    assert_eq!(
+        focused,
+        [barrier],
+        "the open chat and both shown ones are quiet while focused"
+    );
+    let (away, _) = notified_with_shown(false, 2).await;
+    assert_eq!(
+        away.len(),
+        4,
         "a window without focus announces all: {away:?}"
     );
 }

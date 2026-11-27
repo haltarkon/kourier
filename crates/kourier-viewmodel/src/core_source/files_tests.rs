@@ -88,6 +88,7 @@ fn alone(files: usize) -> QueryData {
             reply_unsendable: false,
         },
         location: vec![false; files],
+        unread_metadata: vec![false; files],
     })
 }
 

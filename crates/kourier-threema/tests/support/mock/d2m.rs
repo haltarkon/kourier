@@ -992,6 +992,15 @@ impl Mediator {
             .is_some_and(|c| c.phase == Phase::PostHandshake)
     }
 
+    /// Whether `conn` finished the handshake, open or closed since (`is_online` turns false at the
+    /// close; this does not).
+    pub fn handshake_done(&self, conn: ConnId) -> bool {
+        lock(&self.0)
+            .conns
+            .get(&conn)
+            .is_some_and(|c| c.since_ms.is_some())
+    }
+
     /// The device id `conn` logged in as.
     pub fn device_of(&self, conn: ConnId) -> Option<u64> {
         lock(&self.0).conns.get(&conn).and_then(|c| c.device)

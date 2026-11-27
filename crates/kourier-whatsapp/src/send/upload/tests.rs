@@ -240,6 +240,89 @@ fn a_located_picture_leaves_cleaned_or_not_at_all_and_one_not_cleaned_here_as_it
     );
 }
 
+/// M1 5(c): an animated PNG (frames kept by `clean_still`) goes as a document, cleaned of its metadata, never as a
+/// picture message; a still PNG goes as before. Mutant: `opens` ignores `is_animated`.
+#[test]
+fn an_animated_picture_goes_as_a_document_and_a_still_as_a_picture() {
+    fn crc_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut c = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+        c.extend(kind);
+        c.extend(data);
+        let mut crc = flate2::Crc::new();
+        crc.update(&c[4..]);
+        c.extend(crc.sum().to_be_bytes());
+        c
+    }
+    let png = kourier_media::sample_image(20, 10, 3, kourier_media::SampleFormat::Png).unwrap();
+    // IHDR is the first chunk: 8 + 12 + 13 bytes. An `acTL` after it and an `fcTL` before the data make it animated.
+    let ihdr_end = 8 + 12 + 13;
+    let mut apng = png[..ihdr_end].to_vec();
+    apng.extend(crc_chunk(b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]));
+    // A valid frame control (sequence 0, 20 x 10 at 0, 0, delay 1/10, dispose 0, blend 0), so the file DECODES:
+    // otherwise it would go as a document because it does not open, and `!animated` would never be tested.
+    let fctl: Vec<u8> = [
+        0u32.to_be_bytes().to_vec(),
+        20u32.to_be_bytes().to_vec(),
+        10u32.to_be_bytes().to_vec(),
+        0u32.to_be_bytes().to_vec(),
+        0u32.to_be_bytes().to_vec(),
+        1u16.to_be_bytes().to_vec(),
+        10u16.to_be_bytes().to_vec(),
+        vec![0, 0],
+    ]
+    .concat();
+    assert_eq!(fctl.len(), 26);
+    apng.extend(crc_chunk(b"fcTL", &fctl));
+    apng.extend(&png[ihdr_end..]);
+    assert!(kourier_media::is_animated(&apng));
+    assert!(
+        kourier_media::decode(&apng).is_ok(),
+        "the animation decodes: only `is_animated` sends it as a document"
+    );
+    let dirs = dirs();
+    let a = core_attachment(&dirs, AttachmentKind::Image, "image/png", &apng);
+    let p = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert_eq!(
+        p.route.shape,
+        Shape::Document,
+        "an animation is no picture message"
+    );
+    let sent = received(&p);
+    assert!(kourier_media::is_animated(&sent), "still animated");
+
+    let dirs = self::dirs();
+    let a = core_attachment(&dirs, AttachmentKind::Image, "image/png", &png);
+    let p = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert_eq!(p.route.shape, Shape::Image, "a still picture is as before");
+}
+
+/// M1: a located clip cleaned by `plan_movie_clean` is still routed by its boxes: the walk finds `avc1` in the
+/// cleaned bytes and the clip goes as a video. Mutant: none of its own (it guards the cleaner against breaking the
+/// walk).
+#[test]
+fn a_cleaned_clip_is_still_a_video_the_walk_reads() {
+    let clip = kourier_media::sample_clip(kourier_media::SampleLocated::Clip).expect("clip");
+    let mut cursor = std::io::Cursor::new(clip.bytes.clone());
+    let plan = kourier_media::plan_movie_clean(&mut cursor, clip.bytes.len() as u64, &mut || {
+        std::time::Duration::ZERO
+    })
+    .expect("a plan");
+    cursor.set_position(0);
+    let mut cleaned = Vec::new();
+    plan.reader(&mut cursor)
+        .read_to_end(&mut cleaned)
+        .expect("cleaned");
+    assert_eq!(cleaned.len() as u64, plan.cleaned_len());
+    let facts = crate::send::mp4::walk(&mut std::io::Cursor::new(&cleaned), cleaned.len() as u64)
+        .expect("walk")
+        .expect("facts");
+    assert_eq!(facts.video.and_then(|v| v.codec), Some(*b"avc1"));
+    let dirs = dirs();
+    let a = core_attachment(&dirs, AttachmentKind::Video, "video/mp4", &cleaned);
+    let p = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert_eq!(p.route.shape, Shape::Video);
+}
+
 /// G7 + critic H2: a picture over [`route::PICTURE_LIMIT`] is never read whole: it is streamed as a document,
 /// its bytes untouched; a GIF goes as a document too (his answer). Mutant: every picture read whole.
 #[test]

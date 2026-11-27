@@ -5,7 +5,7 @@
 use std::io::Cursor;
 
 use crate::location::{Look, look};
-use crate::strip::{exif_blob, strip_metadata};
+use crate::strip::{exif_blob, is_animated, strip_animated, strip_metadata};
 use crate::{Encoded, ScaleLevel, probe, scale_to_level, sniff_mime, tiff};
 
 /// The MIME types [`clean_still`] cleans: what [`scale_to_level`] decodes, GIF left out (it is
@@ -27,7 +27,13 @@ pub enum NotCleaned {
 }
 
 /// Cleans a still picture for sending: re-encoded at `level` (every metadata block dropped);
-/// a JPEG or PNG that does not re-encode is stripped instead ([`strip_metadata`], with only
+/// an ANIMATED WebP or PNG ([`is_animated`]) is not re-encoded, which would keep only its first
+/// frame: it stays animated, with its frames byte for byte as they were, and only its metadata goes
+/// (WebP: every chunk but the canvas, profile, animation and frame chunks, the EXIF and XMP flags
+/// cleared, the RIFF size written again; PNG: every chunk but an allow-list, an EXIF orientation
+/// kept as the only metadata). It is the same type, so [`CLEANED_TYPES`] is unchanged, and a
+/// caller that cannot send an animation as a picture decides that on its own (the result's bytes
+/// are animated). A JPEG or PNG that does not re-encode is stripped instead ([`strip_metadata`], with only
 /// the orientation kept, F11). Classified by MAGIC: a type outside [`CLEANED_TYPES`] is
 /// [`NotCleaned::NotMine`]. The result is looked at once more: a picture that would still
 /// leave with a location is [`NotCleaned::Refused`], never returned.
@@ -35,7 +41,27 @@ pub fn clean_still(bytes: &[u8], level: ScaleLevel) -> Result<Encoded, NotCleane
     let mime = sniff_mime(bytes)
         .filter(|m| CLEANED_TYPES.contains(m))
         .ok_or(NotCleaned::NotMine)?;
-    let out = match scale_to_level(bytes, level) {
+    let out = if is_animated(bytes) {
+        let stripped = strip_animated(bytes).map_err(|_| NotCleaned::Refused)?;
+        let (width, height) = dimensions(&stripped.bytes).ok_or(NotCleaned::Refused)?;
+        Encoded {
+            bytes: stripped.bytes,
+            mime: stripped.mime,
+            width,
+            height,
+        }
+    } else {
+        still(bytes, mime, level)?
+    };
+    if located(&out.bytes) {
+        return Err(NotCleaned::Refused);
+    }
+    Ok(out)
+}
+
+/// A still picture, re-encoded or stripped.
+fn still(bytes: &[u8], mime: &str, level: ScaleLevel) -> Result<Encoded, NotCleaned> {
+    Ok(match scale_to_level(bytes, level) {
         Ok(encoded) => encoded,
         Err(_) if matches!(mime, "image/jpeg" | "image/png") => {
             let stripped = strip_metadata(bytes).map_err(|_| NotCleaned::Refused)?;
@@ -48,11 +74,7 @@ pub fn clean_still(bytes: &[u8], level: ScaleLevel) -> Result<Encoded, NotCleane
             }
         }
         Err(_) => return Err(NotCleaned::Refused),
-    };
-    if located(&out.bytes) {
-        return Err(NotCleaned::Refused);
-    }
-    Ok(out)
+    })
 }
 
 fn located(bytes: &[u8]) -> bool {
@@ -76,6 +98,12 @@ fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 fn header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let be32 = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    // A WebP's canvas: the 24-bit sizes of an extended `VP8X`, each one less than the size.
+    if bytes.get(..4) == Some(b"RIFF") && bytes.get(12..16) == Some(b"VP8X") {
+        let c = bytes.get(24..30)?;
+        let le24 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], 0]) + 1;
+        return Some((le24(&c[..3]), le24(&c[3..])));
+    }
     if bytes.get(12..16) == Some(b"IHDR") {
         let ihdr = bytes.get(16..24)?;
         return Some((be32(&ihdr[..4]), be32(&ihdr[4..])));

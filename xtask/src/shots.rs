@@ -84,7 +84,7 @@ const MAX_DIFFERING_PIXELS: usize = 24;
 /// these pages are compared with the looser [`PICTURE_PAGE_ONE_IN`]; a change of their text or
 /// layout smaller than that is not seen. (The lead decides, after three full runs without a
 /// re-render of a picture page, whether they get the strict limit: stable-screenshots.md step 8.)
-const SHOT_PAGES_WITH_PICTURES: [&str; 38] = [
+const SHOT_PAGES_WITH_PICTURES: [&str; 43] = [
     "media",
     "select",
     "exportdialog",
@@ -93,6 +93,8 @@ const SHOT_PAGES_WITH_PICTURES: [&str; 38] = [
     "forwardcard",
     "viewer",
     "viewerzoom",
+    "viewerfull",
+    "viewertab",
     "files",
     "album",
     "albumviewer",
@@ -129,6 +131,11 @@ const SHOT_PAGES_WITH_PICTURES: [&str; 38] = [
     // Two ordinary chats side by side (the right one holds a photo).
     "split",
     "splitnarrow",
+    // Three tabs in one group, and three groups (the quotes chat holds a photo).
+    "tabs",
+    "grid",
+    // The same three groups with the side area at the window's right edge (L6c).
+    "sideright",
 ];
 
 /// A page with pictures differs when more than one pixel in this many differs (0.15 %).

@@ -661,7 +661,10 @@ MainWindow {
             const shownRow = win.named(win.linkPage, "emojiRow")[0];
             if (!shownRow || shownRow.visible !== (want === "emoji")) return win.fail("the emoji row is " + (shownRow && shownRow.visible ? "shown" : "hidden") + " at the " + want + " step");
             if (win.named(win.linkPage, "emojiItem").length !== (want === "emoji" ? win.emojiShown.length : 0)) return win.later("the emoji items");
-            if (want === "emoji" && win.named(win.linkPage, "emojiGlyph")[0].height <= 0) return win.later("the emoji laid out");
+            // Laid out is the glyph's height AND the row's width: the row gets its width in a later polish than its
+            // labels their heights (STRIKE 1, 2026-11-20, `ci --quick` at load 20: "the row is 0 px in a page of 520"
+            // at the first judged tick). A row that stays 0 px wide still fails, as "never happened".
+            if (want === "emoji" && (win.named(win.linkPage, "emojiGlyph")[0].height <= 0 || shownRow.width <= 0)) return win.later("the emoji laid out");
             const problem = win.pageProblem(want);
             if (problem !== "") return win.fail(problem);
             const note = win.welcomeNoteProblem();
@@ -812,7 +815,7 @@ MainWindow {
             if (win.linking()) return win.later("the link page goes");
             if (win.mode === "add") {
                 if (win.pageStack.lastItem !== win.welcomePage) return win.fail("Add Account did not open the welcome page");
-            } else if (win.pageStack.lastItem !== win.settingsPage) {
+            } else if (!win.settingsOpen) {
                 return win.fail("Settings did not open");
             }
             win.quiet += 1;
@@ -822,21 +825,19 @@ MainWindow {
             return;
 
         case "draft-typed": {
-            // A draft typed in the open chat survives the chat page's leaving the stack: a
-            // page that left it is made anew when it comes back (a page pushed back makes
-            // Kirigami evaluate its header without a page row), and the new composer must
-            // hold what the old one did.
-            if (App.timeline.conversationId !== win.chatId || win.chatPage === null || !win.inStack(win.chatPage)) return win.later("the chat");
+            // A draft typed in the open chat survives the workbench's leaving the stack (the groups' pages live in
+            // it and are kept: no page is made anew, so nothing is lost and Kirigami evaluates no header of a page
+            // without a page row).
+            if (App.timeline.conversationId !== win.chatId || win.chatPage === null || !win.inStack(win.workbench)) return win.later("the chat");
             win.chatPage.composer.setText("a draft kept");
             if (win.chatPage.composer.text !== "a draft kept") return win.fail("the composer did not take the text: " + win.chatPage.composer.text);
-            win.extra = win.chatPage;
-            // Add Account: the chat page leaves the stack.
+            win.extra = win.workbench;
+            // Add Account: the workbench leaves the stack.
             win.openWelcome();
-            if (win.inStack(win.extra)) return win.fail("the chat page is still in the stack");
+            if (win.inStack(win.extra)) return win.fail("the workbench is still in the stack");
             // Back to the chats.
             win.showList();
-            if (win.chatPage === win.extra) return win.fail("the chat page that left the stack was pushed back");
-            if (win.chatPage === null || !win.inStack(win.chatPage)) return win.fail("no chat page beside the list");
+            if (win.workbench === null || !win.inStack(win.workbench)) return win.fail("no workbench beside the list");
             win.next("draft-back");
             return;
         }
@@ -936,7 +937,7 @@ MainWindow {
                 if (win.linking()) return win.fail("the link page is still up");
                 if (win.pageStack.get(0).searchField.text !== "") return win.fail("the quick-switch text stays after the chat opened");
             } else if (win.mode === "chatstop") {
-                if (App.timeline.conversationId !== win.chatId || win.pageStack.depth < 2 || win.pageStack.get(1) !== win.chatPage) return win.later("the chat opens");
+                if (App.timeline.conversationId !== win.chatId || win.pageStack.depth < 2 || win.pageStack.get(1) !== win.workbench) return win.later("the chat opens");
                 if (win.linking()) return win.fail("the link page is still up");
             } else {
                 // The relink runs through: its page said "Linked" (the old page leaving the
@@ -1007,8 +1008,12 @@ MainWindow {
             // transfer waits for the phone in the banner, and the chats can be used.)
             if (App.bannerTransfer.phase !== "waiting" || win.linking()) return win.later("the transfer waits for the phone in the banner, the link page gone");
             win.drawerAction();
+            win.next("transfer-open");
+            return;
+        case "transfer-open":
+            // (Settings is a tab now: the group shows it a turn after the call.)
             if (win.stopLinkingDialog !== null) return win.fail("a linked account's transfer was asked about");
-            if (win.pageStack.lastItem !== win.settingsPage) return win.fail("Settings did not open at once");
+            if (!win.settingsOpen) return win.later("Settings opens, with no question first");
             win.next("transfer-settings");
             return;
         case "transfer-settings": {
@@ -1077,7 +1082,7 @@ MainWindow {
             Qt.exit(0);
             return;
         case "xadd-settings": {
-            if (win.settingsPage === null || win.pageStack.lastItem !== win.settingsPage) return win.later("the settings page");
+            if (win.settingsPage === null || !win.settingsOpen) return win.later("the settings page");
             win.settingsPage.showAccounts();
             win.quiet += 1;
             if (win.quiet < 10) return;

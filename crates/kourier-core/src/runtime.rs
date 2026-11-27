@@ -121,8 +121,8 @@ impl std::fmt::Debug for CoreConfig {
 pub(crate) struct Presence {
     pub focused: bool,
     pub visible: Option<(AccountId, ConversationId, ConvKey)>,
-    /// The split view's second shown chat: the notification rule only.
-    pub beside: Option<ConversationId>,
+    /// The other chats on screen: the notification rule only.
+    pub shown: Vec<ConversationId>,
 }
 
 /// State shared by the core task and the supervisors.
@@ -414,7 +414,7 @@ impl Shared {
                     .visible
                     .as_ref()
                     .is_some_and(|(_, c, _)| *c == n.conv)
-                || (presence.focused && presence.beside == Some(n.conv));
+                || (presence.focused && presence.shown.contains(&n.conv));
             if !focused_here {
                 self.emit(UiEvent::Notify(crate::facade::Notification {
                     account,
@@ -1459,11 +1459,20 @@ async fn run_query(sh: &Arc<Shared>, q: Query) -> Result<QueryData> {
                         *position = *index;
                     }
                 }
+                let unread_metadata = seen
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| match s {
+                        Some(s) if !refused.iter().any(|r| r.index == i) => s.unread_metadata(),
+                        _ => false,
+                    })
+                    .collect();
                 QueryData::FilePlan(crate::facade::FilesPreview {
                     kinds: seen.iter().map(|s| s.as_ref().map(|s| s.content)).collect(),
                     refused,
                     plan,
                     location,
+                    unread_metadata,
                 })
             })
             .await
@@ -1911,7 +1920,7 @@ async fn ui_command(
         UiCommand::SetPresence {
             focused,
             visible,
-            beside,
+            shown,
         } => {
             let resolved = match visible {
                 Some(conv) => sh
@@ -1926,7 +1935,7 @@ async fn ui_command(
             sh.presence.send_replace(Presence {
                 focused,
                 visible: resolved,
-                beside,
+                shown,
             });
         }
         UiCommand::MarkRead { conv } => {

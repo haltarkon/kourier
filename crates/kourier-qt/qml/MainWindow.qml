@@ -22,7 +22,7 @@ Kirigami.ApplicationWindow {
     // A chat was opened before the restore of the last run's chats ran (a notification, a link, a click):
     // the restore then opens nothing.
     property bool chatOpenedEarly: false
-    // The restore asked for the chats of the last run once (split view S4).
+    // The restore asked for the chats of the last run once.
     property bool restoreAsked: false
     property int restoreTries: 0
     // A conversation to open once the start page is up (activation before App.loaded).
@@ -35,12 +35,12 @@ Kirigami.ApplicationWindow {
     // Closing without a tray, or the Quit key: the application should quit.
     signal closedForGood()
     // The chat column is on screen with a conversation (read markers, notifications).
-    readonly property bool chatShown: root.activeChat !== null && root.activeChat.chatModel.conversationId !== 0 && root.activeChat.Kirigami.ColumnView.inViewport && !root.activeChat.panelCovers && (root.wideScreen || root.pageStack.currentItem === root.activeChat)
+    readonly property bool chatShown: root.activeChat !== null && root.workbench !== null && App.timeline.conversationId !== 0 && !App.layout.settingsShown && !App.layout.detailsShown && !App.layout.viewerShown && !App.layout.searchShown && root.workbench.Kirigami.ColumnView.inViewport && (root.wideScreen || root.pageStack.currentItem === root.workbench)
     // What the keys Ctrl+Shift+A and Ctrl+Shift+U need (A10d, H2): the chat is shown AND its page is a page of
-    // the stack. A wide window with Settings over the chat keeps the page counted "in the viewport" after it
-    // left the stack (`chatShown` stays true; found by `roaming_ui` `keys`), and a key must not archive a
-    // chat nobody sees.
-    readonly property bool chatKeys: root.chatShown && root.inStack(root.activeChat)
+    // the stack. A page pushed over the chat column (welcome, link, risk notice) can leave the workbench counted
+    // "in the viewport" after it left the stack, and a key must not archive a chat nobody sees. (Settings is a tab
+    // since L7a: `chatShown` is false while the focused group shows it.)
+    readonly property bool chatKeys: root.chatShown && root.inStack(root.workbench)
     // The first frame was presented.
     property bool framed: false
     // The chat page takes its column right after the first frame (see `showListWith`).
@@ -54,41 +54,89 @@ Kirigami.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 20
     minimumHeight: Kirigami.Units.gridUnit * 22
 
-    // Wide: conversation list and chat side by side (§8.3).
-    wideScreen: width >= Kirigami.Units.gridUnit * 46
+    // The form of the window (Design §5), ONE rule from the room the page stack has (the window less the strip and
+    // the side area that stand beside it) and a group's minimum (20 grid units), for the `across` groups that stand
+    // side by side at most:
+    //   side area hidden: "full" when the room holds `across` groups, else "narrow";
+    //   across <= 1: "full" from 46 grid units of window (more when the side area is wider than 21), else "narrow";
+    //   across >= 2: "full" when the room holds the side area (21 gu or what the divider set) and `across` groups,
+    //                "rail" when it holds the rail (4 gu) and `across` groups, else "narrow".
+    //   full: the side area | the grid;  rail: the list narrowed to avatars | the grid (only the Chats and Archive
+    //   views are a rail: Search and Accounts open as an overlay panel over the grid, `overlayWanted`);  narrow: the
+    //   list alone, or the FOCUSED group alone whose tab row holds every tab (the drawer button, Back, the tabs).
+    // The form never changes the layout: widening the window shows the grid as it was. `wideScreen` is "not narrow".
+    readonly property real groupMinWidth: Kirigami.Units.gridUnit * 20
+    // The strip's width as it stands when the window is wide (0 without accounts), whether the form is wide now or
+    // not: asking the page stack's own width would flip the form.
+    readonly property real sideWidth: accountsDrawer.accountsShown ? sideStrip.stripWidth : 0
+    readonly property real splitRoom: Math.max(0, root.width - root.sideWidth)
+    // The side area (L6b): shown, its view, and its width: what the divider set (`App.layout.sideWidth`, 0 = the
+    // default 21 gu), between the default and half the window; `sideLive` while a drag of the divider is under way.
+    readonly property bool sideOpen: App.layout.sideShown
+    readonly property string sideView: App.layout.sideView
+    readonly property real sideLeast: listPage.fullWidth
+    readonly property real sideMost: Math.max(root.sideLeast, Math.round(root.width / 2))
+    property real sideLive: -1
+    readonly property real sideFull: Math.round(Math.min(root.sideMost, Math.max(root.sideLeast, root.sideLive >= 0 ? root.sideLive : (App.layout.sideWidth > 0 ? App.layout.sideWidth : root.sideLeast))))
+    readonly property string form: {
+        const across = Math.max(1, App.layout.across);
+        if (!root.sideOpen) {
+            return root.splitRoom >= across * root.groupMinWidth ? "full" : "narrow";
+        }
+        if (across <= 1) {
+            return root.width >= Kirigami.Units.gridUnit * 46 + (root.sideFull - root.sideLeast) ? "full" : "narrow";
+        }
+        if (root.splitRoom >= root.sideFull + across * root.groupMinWidth) {
+            return "full";
+        }
+        return root.splitRoom >= listPage.railWidth + across * root.groupMinWidth ? "rail" : "narrow";
+    }
+    // The strip stands (wide forms, with accounts); the side area is hidden (its column is out of the window) or open.
+    readonly property bool stripShown: root.wideScreen && accountsDrawer.accountsShown
+    readonly property bool sideHidden: root.stripShown && !root.sideOpen
+    readonly property bool railNow: root.form === "rail"
+    // The side area is on screen: a view of it is open in a wide window.
+    readonly property bool sideOnShow: root.stripShown && root.sideOpen
+    // Search and Accounts need the full width: where only the rail fits they open as an OVERLAY panel at the strip's
+    // side, over the grid (modal: Escape, a click outside or a pick closes it, the rail comes back with Chats).
+    readonly property bool overlayWanted: root.sideOnShow && root.railNow && (root.sideView === "search" || root.sideView === "accounts")
+    readonly property bool accountsInline: root.sideOnShow && root.sideView === "accounts" && !root.railNow
+    // The Accounts view (tests).
+    readonly property alias sideAccounts: accountsView
+    readonly property bool accountsShownNow: root.sideOnShow && root.sideView === "accounts"
+    // The list column's width: the rail, or the side area's.
+    readonly property real listColumn: root.railNow && root.overlayShift === 0 ? listPage.railWidth : root.sideFull
+    // How far the list column grows over the grid for the Search overlay (the workbench stays where it was).
+    readonly property real overlayShift: root.overlayWanted && root.sideView === "search" ? root.sideFull - listPage.railWidth : 0
+    // Kirigami's ColumnView lays its columns out by the APPLICATION's direction (`qApp->layoutDirection()` in
+    // `columnview.cpp`), not by `LayoutMirroring`. The strip, the side area's items and the stack's own anchors follow
+    // the same source, so they stay beside the list column even in a window mirrored by `LayoutMirroring` alone (the
+    // window tests' right-to-left steps); in a right-to-left locale both are mirrored and nothing changes.
+    readonly property bool columnsMirrored: root.qtApplication.layoutDirection === Qt.RightToLeft
+    // `Qt.application` is typed `QQmlApplication` for qmllint, which has no `layoutDirection` (the object Qt Quick
+    // makes, `QQuickApplication`, has it and notifies): read through a `var` (the `Qt.styleHints` trap, `qml.md`).
+    readonly property var qtApplication: Qt.application
+    // The side area's edge (L6c): the layout's logical "right" is the END of the window (drawn at the left in a
+    // right-to-left application, like every other logical edge here). The column order follows it (`syncList`).
+    readonly property bool sideRight: App.layout.sideAt === "right"
+    // The list page is the stack's LAST page: wanted in a wide window with the strip at the right and a second page.
+    readonly property bool listWanted: root.stripShown && root.sideRight && root.pageStack.depth >= 2 && root.inStack(listPage)
+    // The side area stands at the window's physical right edge (the list column is the last one, drawn by the layout).
+    readonly property bool sidePhysicalRight: root.sideRight !== root.columnsMirrored
+    // The strip's own width as a margin of the stack, less the hidden side area's column.
+    // (`layoutNudge`: Kirigami's ColumnView does not lay its columns out again after `moveItem`; a change of the stack's
+    // size makes it, `moveList` makes one and takes it back at once.)
+    property real layoutNudge: 0
+    readonly property real stackMargin: (root.stripShown ? sideStrip.stripWidth - (root.sideHidden ? root.listColumn : 0) : 0) + root.layoutNudge
+    wideScreen: root.form !== "narrow"
 
-    // ---- the layout of a split (split view S4) ----
-    // A chat column needs at least 20 grid units. With the split on the window has three layouts, by the
-    // room the page stack has (the window less a side panel that stands beside it):
-    //   "full": the list (21 gu) and two chats fit (61 gu): list | chat | chat;
-    //   "rail": the list narrowed to a rail of avatars (4 gu) and two chats fit (44 gu): rail | chat | chat;
-    //   "one":  else the active chat alone (with the list beside it when the window is wide, alone when not),
-    //           the other chat one press away (F6, the header's "Show Other Chat").
-    // ONE rule, here; everything that asked `wideScreen` for the split asks `bothShown` or `splitLayout`.
-    readonly property real splitChatMin: Kirigami.Units.gridUnit * 20
-    readonly property real splitRoom: root.pageStack.columnView.width > 0 ? root.pageStack.columnView.width : root.width
-    readonly property string splitLayout: root.splitRoom >= listPage.fullWidth + 2 * root.splitChatMin ? "full" : (root.splitRoom >= listPage.railWidth + 2 * root.splitChatMin ? "rail" : "one")
-    // Both chats stand in the stack (a window without a split shows what `wideScreen` says).
-    readonly property bool bothShown: root.wideScreen && (!App.split || root.splitLayout !== "one")
-    // The width of the first chat's column: its share of what the list leaves. A share, not pixels: a
-    // window resized keeps it.
-    // (Whole pixels, rounded down: the two columns of an equal split are the same width, as the page row's own
-    // default widths were.)
-    readonly property real splitFirstExact: {
-        const room = Math.max(0, root.splitRoom - (root.splitLayout === "rail" ? listPage.railWidth : listPage.fullWidth));
-        return Math.max(root.splitChatMin, Math.min(room - root.splitChatMin, room * App.splitWidth));
-    }
-    readonly property real splitFirstWidth: Math.floor(root.splitFirstExact)
-    // The second chat's: what is left.
-    readonly property real splitSecondWidth: Math.max(root.splitChatMin, Math.floor(root.splitRoom - (root.splitLayout === "rail" ? listPage.railWidth : listPage.fullWidth) - root.splitFirstExact))
-    onSplitLayoutChanged: Qt.callLater(root.syncSplit)
-    // A drag of the divider ended: the first column's width is stored as a share of the room.
-    function dividerReleased(width: real): void {
-        const room = Math.max(1, root.splitRoom - (root.splitLayout === "rail" ? listPage.railWidth : listPage.fullWidth));
-        App.storeSplitWidth(width / room);
-    }
     pageStack.columnView.columnResizeMode: root.wideScreen ? Kirigami.ColumnView.DynamicColumns : Kirigami.ColumnView.SingleColumn
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    // The strip stands beside the page stack (wide forms); a hidden side area takes its column out of the window to the
+    // left (the stack is as wide as the column, so the pages after it keep their room), and the overlay of a rail window
+    // lets the stack grow to the right by what the list column grows (the workbench is moved back, `overlayShift`).
+    pageStack.anchors.leftMargin: root.sideRight ? -root.overlayShift : root.stackMargin
+    pageStack.anchors.rightMargin: root.sideRight ? root.stackMargin : -root.overlayShift
     pageStack.globalToolBar.showNavigationButtons: Kirigami.ApplicationHeaderStyle.ShowBackButton
     // The toolbar is a fixed 46 px high in Kirigami; the chat's title and subtitle (two lines of
     // the theme's default and small fonts) need more once the font is larger.
@@ -103,15 +151,212 @@ Kirigami.ApplicationWindow {
         font: Kirigami.Theme.smallFont
     }
 
+    // The narrow form's modal drawer (the wide forms have the strip and the side area, below).
     globalDrawer: AccountsDrawer {
         id: accountsDrawer
         window: root
-        // Follows the drawer's `accountsShown`: a moment late when the last account goes
-        // (a UI choice, see there).
-        enabled: accountsDrawer.accountsShown
         settingsKeys: root.settingsKeys
         onOpenSettings: root.leavingLink(root.openSettings)
         onAddAccount: root.leavingLink(root.openWelcome)
+    }
+
+    // ---- the strip and the side area (L6b) ----
+    // The strip is its own item beside the page stack, not the window's `globalDrawer`: Kirigami pushes the window's
+    // content from the LEFT for a drawer that is not modal whatever its `edge`, and L6c puts the strip at the right.
+    SideStrip {
+        id: sideStrip
+        objectName: "sideStrip"
+        visible: root.stripShown
+        LayoutMirroring.enabled: root.columnsMirrored
+        LayoutMirroring.childrenInherit: true
+        anchors.left: root.sideRight ? undefined : parent.left
+        anchors.right: root.sideRight ? parent.right : undefined
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 6
+        atRight: root.sideRight
+        view: root.sideView
+        shown: root.sideOpen
+        headerHeight: root.pageStack.globalToolBar.preferredHeight
+        settingsKeys: root.settingsKeys
+        onChosen: view => root.chooseSide(view)
+        onEdgeAsked: at => App.layout.setSideEdge(at)
+        onAddAccountAsked: root.leavingLink(root.openWelcome)
+        onSettingsAsked: root.leavingLink(root.openSettings)
+    }
+    // The Accounts view: in the side area's place, or over the grid in a rail window.
+    AccountsView {
+        id: accountsView
+        objectName: "accountsView"
+        visible: root.accountsShownNow
+        LayoutMirroring.enabled: root.columnsMirrored
+        LayoutMirroring.childrenInherit: true
+        anchors.left: root.sideRight ? undefined : sideStrip.right
+        anchors.right: root.sideRight ? sideStrip.left : undefined
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: root.sideFull
+        z: 5
+        window: root
+        headerHeight: root.pageStack.globalToolBar.preferredHeight
+        onPicked: root.showSide("chats")
+        onAddAccount: root.leavingLink(root.openWelcome)
+    }
+    // The shadow side of an overlay panel.
+    Kirigami.Separator {
+        visible: root.overlayWanted
+        LayoutMirroring.enabled: root.columnsMirrored
+        anchors.left: root.sideRight ? undefined : sideStrip.right
+        anchors.right: root.sideRight ? sideStrip.left : undefined
+        anchors.leftMargin: root.sideFull
+        anchors.rightMargin: root.sideFull
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 7
+    }
+    // Modal: a click beside the overlay panel closes it.
+    MouseArea {
+        id: overlayOutside
+        objectName: "overlayOutside"
+        visible: root.overlayWanted
+        LayoutMirroring.enabled: root.columnsMirrored
+        anchors.left: root.sideRight ? parent.left : sideStrip.right
+        anchors.leftMargin: root.sideRight ? 0 : root.sideFull
+        anchors.right: root.sideRight ? sideStrip.left : parent.right
+        anchors.rightMargin: root.sideRight ? root.sideFull : 0
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 4
+        acceptedButtons: Qt.AllButtons
+        onPressed: root.closeOverlay()
+    }
+    SideDivider {
+        id: sideDivider
+        objectName: "sideDivider"
+        visible: root.sideOnShow && root.form === "full"
+        LayoutMirroring.enabled: root.columnsMirrored
+        LayoutMirroring.childrenInherit: true
+        anchors.left: root.sideRight ? undefined : sideStrip.right
+        anchors.right: root.sideRight ? sideStrip.left : undefined
+        // (Inside the side area, along its edge: it takes no point of the grid.)
+        anchors.leftMargin: root.sideFull - width
+        anchors.rightMargin: root.sideFull - width
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 6
+        current: root.sideFull
+        least: root.sideLeast
+        most: root.sideMost
+        atRight: root.sideRight
+        onMoved: w => root.sideLive = w
+        onCommitted: w => {
+            root.sideLive = -1;
+            App.layout.setSideWidth(w);
+        }
+        onReset: App.layout.setSideWidth(0)
+    }
+    Shortcut {
+        id: sideKey
+        sequences: ["Ctrl+B"]
+        enabled: root.keysActive && root.stripShown
+        onActivated: root.toggleSide()
+    }
+    Shortcut {
+        sequences: ["Escape"]
+        enabled: root.overlayWanted
+        onActivated: root.closeOverlay()
+    }
+
+    // A click on a view of the strip: it shows (and the side area opens), a click on the shown view hides the side
+    // area (Kate's tool views).
+    function chooseSide(view: string): void {
+        if (root.sideOpen && root.sideView === view) {
+            App.layout.setSideShown(false);
+            return;
+        }
+        root.showSide(view);
+    }
+    // Shows `view` in the side area: the layout says it, the list page follows (the archive view, the search field).
+    function showSide(view: string): void {
+        const before = root.sideView;
+        App.layout.setSideView(view);
+        App.layout.setSideShown(true);
+        if (view === "archive") {
+            if (!App.archiveShown) {
+                listPage.openArchive();
+            }
+        } else if (view === "search") {
+            root.focusSearchField();
+        } else if (view === "chats") {
+            root.leaveListState(before);
+        }
+    }
+    // The way back to Chats from the archive view or a search.
+    function leaveListState(before: string): void {
+        if (App.archiveShown) {
+            listPage.closeArchive();
+        }
+        if (before === "search") {
+            listPage.endSearch();
+        }
+    }
+    function toggleSide(): void {
+        if (root.sideOpen) {
+            App.layout.setSideShown(false);
+        } else {
+            root.showSide(root.sideView);
+        }
+    }
+    // The overlay panel goes: Chats come back (a rail window; the rail is the Chats view).
+    function closeOverlay(): void {
+        if (root.overlayWanted) {
+            root.showSide("chats");
+        }
+    }
+    function focusSearchField(): void {
+        if (root.listIndex() >= 0) {
+            pageStack.currentIndex = root.listIndex();
+        }
+        listPage.focusSearch();
+    }
+
+    // The list page's own states and the view the strip shows follow each other: the archive view (its footer entry, the
+    // Back arrow) checks Archive or Chats; leaving the search field with nothing typed checks Chats again.
+    Connections {
+        target: App
+        function onArchiveShownChanged(): void {
+            if (!root.stripShown) {
+                return;
+            }
+            if (App.archiveShown && root.sideView !== "archive") {
+                App.layout.setSideView("archive");
+                App.layout.setSideShown(true);
+            } else if (!App.archiveShown && root.sideView === "archive") {
+                App.layout.setSideView("chats");
+            }
+        }
+    }
+    Connections {
+        target: listPage.searchField
+        function onActiveFocusChanged(): void {
+            if (!listPage.searchField.activeFocus && root.sideView === "search" && listPage.searchField.text === "" && root.stripShown && root.sideOpen && !root.overlayWanted) {
+                App.layout.setSideView("chats");
+            }
+        }
+    }
+    // A saved side area that was left on the archive view opens it once the window is up.
+    property bool sideApplied: false
+    Connections {
+        target: App.layout
+        function onSideChanged(): void {
+            if (root.sideApplied || !root.started || !root.stripShown) {
+                return;
+            }
+            root.sideApplied = true;
+            if (root.sideView === "archive" && !App.archiveShown) {
+                Qt.callLater(listPage.openArchive);
+            }
+        }
     }
 
     // Pages are single instances; the stack shows them in columns (wide) or one at a time.
@@ -122,12 +367,20 @@ Kirigami.ApplicationWindow {
     ConversationListPage {
         id: listPage
         visible: false
-        // In a narrow window the list is on screen only while the chat is not.
-        rail: App.split && root.splitLayout === "rail"
+        // The rail: the list narrowed to avatars, in a window too narrow for the full list and the grid.
+        rail: root.form === "rail"
+        // The column's width (the divider's) and the overlay of the Search view in a rail window.
+        columnWidth: root.listColumn
+        fillsColumn: root.pageStack.depth < 2 || !root.wideScreen
+        overlaid: root.overlayWanted && root.sideView === "search"
+        enabled: !root.sideHidden && !root.accountsInline
         showsNotice: !root.wideScreen || root.activeTimeline.conversationId === 0 || root.activeTimeline.cannotSend !== ""
         searchKeys: root.searchKeys
         onOpenConversation: id => root.pickedChat(id)
         onOpenSearchHit: (id, message) => root.pickedHit(id, message)
+        tabOwns: App.layout.hasSearch
+        onOpenInTabAsked: root.searchTab.openFromSide()
+        onSearchInTabAsked: root.searchTab.searchFromSide()
         choosing: root.choosingBeside
         choosingName: root.choosingName
         onChooseCancelled: {
@@ -135,7 +388,7 @@ Kirigami.ApplicationWindow {
             listPage.conversations.forceActiveFocus(Qt.TabFocusReason);
         }
         onOpenBesideAsked: id => root.askedBeside(id)
-        onCloseChatAsked: id => root.closeChat(App.paneOf(id))
+        onCloseChatAsked: id => root.closeChatFromList(App.layout.tabOfChat(id))
         onSwapChatsAsked: root.swapChats(false)
         onArchiveAsked: conv => root.archiveChat(conv)
         onUnarchiveAsked: conv => root.unarchiveChat(conv)
@@ -144,71 +397,101 @@ Kirigami.ApplicationWindow {
         onBannerActivated: root.bannerPressed()
     }
 
+    // The workbench: the page after the list in the stack (made when first shown). Its groups hold the chat
+    // pages; the window asks the layout (`App.layout`), never a page, what is open where.
+    property Workbench workbench: null
+    // The page the window's chat keys act on: the FOCUSED group's chat page. A READ-ONLY NAME: nothing but
+    // `syncChat` assigns `chatPage` and `activeChat` (a binding on `Repeater.itemAt` has no signal to follow, and
+    // one on a property `syncChat` sets was a binding loop). Null until the workbench exists.
     property ChatPage chatPage: null
-    // The second chat page, the column after the first one: made while `App.split` is on (`syncSplit`).
-    property ChatPage sideChatPage: null
-    property int pageSetupSplitTries: 0
-    // The page `splitpick` started its chooser (once).
-    property bool pageSetupPickStarted: false
-    // The chat page the window's chat keys act on: the active pane's (`App.activePane`). The first page
-    // alone without a split.
-    readonly property ChatPage activeChat: App.activePane === 1 && root.sideChatPage !== null ? root.sideChatPage : root.chatPage
-    // The models of that chat (pane 0's while no chat page exists yet).
-    readonly property TimelineModel activeTimeline: root.activeChat !== null ? root.activeChat.chatModel : App.timeline
-    readonly property ComposerController activeComposer: root.activeChat !== null ? root.activeChat.composerModel : App.composer
+    property ChatPage activeChat: null
+    // The models of that chat (the focused group's: `App.timeline` follows the focus).
+    readonly property TimelineModel activeTimeline: App.timeline
+    readonly property ComposerController activeComposer: App.composer
     property WelcomePage welcomePage: null
     property LinkAccountPage linkPage: null
     property SettingsPage settingsPage: null
+    // The details page (a person's or a group's page as a tab; L7b): the window's one panel and the chat that opened it.
+    readonly property DetailsTab details: DetailsTab {
+        parentItem: root.contentItem
+        pageOf: conv => root.chatPageOf(conv)
+        popupHasKeyboard: () => root.activeFocusItem !== null && root.inOverlay(root.activeFocusItem)
+        // A group in common (or "Message") on the details page opens that chat.
+        onChatRequested: id => root.pickedChat(id)
+        onCustomTimerRequested: (conversation, min, max, step, current) => root.activeChat?.openCustomTimerFor(conversation, min, max, step, current)
+        onFocusAsked: root.focusActiveComposer()
+        onPlaceAsked: root.placeDetails()
+    }
+    // The layout has no details tab any more.
+    Connections {
+        target: App.layout
+        function onHasDetailsChanged(): void {
+            if (!App.layout.hasDetails) {
+                root.details.gone();
+            }
+        }
+        // The layout has no Search tab any more: the search is given back to the side area (empty).
+        function onHasSearchChanged(): void {
+            if (!App.layout.hasSearch) {
+                root.searchTab.gone();
+            }
+        }
+        // The layout has no viewer tab any more (any close): the viewer item ends.
+        function onHasViewerChanged(): void {
+            if (!App.layout.hasViewer) {
+                root.viewerTab.gone();
+            }
+        }
+    }
+    // The Search tab (L8b): the window's one message search while the tab exists; its content stands in the shown group.
+    readonly property SearchTab searchTab: SearchTab {
+        win: root
+    }
+    // The conversation list page (the side area's Chats, Archive and Search), for the Search tab's hand-over.
+    readonly property alias sideList: listPage
+    // The viewer tab (L8a): the window's one viewer item, Full Window and the keyboard's way back.
+    readonly property ViewerTab viewerTab: ViewerTab {
+        win: root
+        fullHost: viewerFullHost
+    }
+    // Full Window's layer: above the side area, the strip and every group (not above a popup). The viewer item stands
+    // here while the window is lifted; nothing under it takes a click (the viewer's own plate).
+    Item {
+        id: viewerFullHost
+        objectName: "viewerFullHost"
+        anchors.fill: parent
+        visible: root.viewerTab.full
+        z: 1000
+    }
     // The warning before a new account of an experimental network (made anew each time).
     property RiskNoticePage riskPage: null
 
     Component {
-        id: chatComponent
-        ChatPage {
+        id: workbenchComponent
+        Workbench {
             visible: false
-            chatModel: App.timeline
-            composerModel: App.composer
-            pane: 0
-            active: App.activePane === 0
-            beside: App.split && root.bothShown
-            columnWidth: root.splitFirstWidth
-            single: App.split && !root.bothShown
-            otherName: App.sideTimeline.title
-            onDividerReleased: width => root.dividerReleased(width)
-            // A group in common (or "Message") on the details panel opens that chat.
-            onConversationRequested: id => root.pickedChat(id)
+            settingsPage: root.settingsPage
+            details: root.details
+            viewerTab: root.viewerTab
+            narrow: !root.wideScreen
+            // The Search overlay of a rail window grows the list column over the grid: the grid stays where it was.
+            shiftBy: root.sidePhysicalRight ? -root.overlayShift : root.overlayShift
             onArchiveAsked: conv => root.archiveChat(conv)
             onUnarchiveAsked: conv => root.unarchiveChat(conv)
             onUntilAsked: (conv, back) => root.askMuteUntil(conv, back)
             onSearchAsked: root.searchInChat()
             onChooseBesideAsked: root.startChoosing()
             onSwapChatsAsked: root.swapChats(true)
-            onCloseChatAsked: pane => root.closeChat(pane)
+            onCloseChatAsked: root.closeChatTab(root.activeTabId())
+            onCloseTabAsked: tab => root.closeChatTab(tab)
+            onComposerAsked: root.focusActiveComposer()
             onForwardRefused: (count, chat) => root.forwardRefused(count, chat)
-        }
-    }
-    // The second chat column of a split: the same page with pane 1's models.
-    Component {
-        id: sideChatComponent
-        ChatPage {
-            visible: false
-            chatModel: App.sideTimeline
-            composerModel: App.sideComposer
-            pane: 1
-            active: App.activePane === 1
-            beside: App.split && root.bothShown
-            columnWidth: root.splitSecondWidth
-            single: App.split && !root.bothShown
-            otherName: App.timeline.title
-            onConversationRequested: id => root.pickedChat(id)
-            onArchiveAsked: conv => root.archiveChat(conv)
-            onUnarchiveAsked: conv => root.unarchiveChat(conv)
-            onUntilAsked: (conv, back) => root.askMuteUntil(conv, back)
-            onSearchAsked: root.searchInChat()
-            onChooseBesideAsked: root.startChoosing()
-            onSwapChatsAsked: root.swapChats(true)
-            onCloseChatAsked: pane => root.closeChat(pane)
-            onForwardRefused: (count, chat) => root.forwardRefused(count, chat)
+            onBackToList: root.backToList()
+            onGroupViewsChanged: {
+                root.syncChat();
+                Qt.callLater(root.placePages);
+            }
+            onSettingsPlaceAsked: root.placePages()
         }
     }
     // The chat column of the first frame: the chat page's empty state without the chat page
@@ -259,17 +542,11 @@ Kirigami.ApplicationWindow {
         id: settingsComponent
         SettingsPage {
             visible: false
+            onAboutChanged: root.placeSettings()
         }
     }
 
-    function ensureChat(): ChatPage {
-        if (root.chatPage === null) {
-            root.chatPage = chatComponent.createObject(root) as ChatPage;
-        }
-        return root.chatPage;
-    }
-
-    // ---- the split: list | chat | chat ----
+    // ---- the workbench ----
     // Whether `item` is `page` or below it.
     function within(item: Item, page: Item): bool {
         for (let i = item; i !== null && i !== undefined; i = i.parent) {
@@ -290,112 +567,120 @@ Kirigami.ApplicationWindow {
         return -1;
     }
 
-    // The second chat page stands in the stack right after the first one while the split is on in a wide
-    // window; a narrow window shows the active chat alone (`showActive`). The page is destroyed (its
-    // composer text saved as the draft first, as `freshChat` does) when the split ends. Called wherever the
-    // stack of the chat column is rebuilt.
-    function syncSplit(): void {
-        if (App.split) {
-            root.dragCarrier = true;
+    // The workbench page (made when first needed); the stack page after the list.
+    function ensureBench(): Workbench {
+        if (root.workbench === null) {
+            root.workbench = workbenchComponent.createObject(root) as Workbench;
+            root.syncChat();
         }
-        if (!App.split) {
-            const shown = !root.wideScreen && root.sideChatPage !== null && pageStack.lastItem === root.sideChatPage;
-            root.dropSide(true);
-            if (shown && App.timeline.conversationId !== 0) {
-                // A narrow window that showed the closed pane shows the chat that stays.
-                pageStack.push(root.freshChat());
-                pageStack.currentIndex = pageStack.depth - 1;
+        return root.workbench;
+    }
+
+    // The page to put into the stack after the list (it keeps its groups while it is out of it).
+    function freshBench(): Workbench {
+        return root.ensureBench();
+    }
+
+    // The focused group's chat page, made with the workbench.
+    function ensureChat(): ChatPage {
+        return root.ensureBench().focusedGroup()?.page ?? null;
+    }
+
+    // The view of group `groupId` (tests and the keys), or null.
+    function groupView(groupId: int): GroupView {
+        return root.workbench !== null ? root.workbench.groupView(groupId) : null;
+    }
+
+    // The chat page of group `groupId`, or null.
+    function groupPage(groupId: int): ChatPage {
+        return root.groupView(groupId)?.page ?? null;
+    }
+
+    // Puts `focusedChat` on the focused group's page.
+    function syncChat(): void {
+        const view = root.workbench !== null ? root.workbench.focusedGroup() : null;
+        const page = view !== null ? view.page : null;
+        root.chatPage = page;
+        root.activeChat = page;
+    }
+
+    Connections {
+        target: App.layout
+        function onFocusedGroupChanged(): void {
+            root.syncChat();
+        }
+        function onGroupCountChanged(): void {
+            root.syncChat();
+        }
+    }
+
+    // The tab of the focused group's open chat, 0 when no chat is open.
+    function activeTabId(): int {
+        return App.layout.tabOfChat(App.timeline.conversationId);
+    }
+
+    // F6 and Shift+F6: the keyboard goes list, then every group's chat in reading order (the timeline's rows,
+    // the first stop of the chat), and round. A narrow window shows the list or one group: the keys take the shown
+    // group to the next one in reading order, the last (first) one to the list, the list to the first (last) group.
+    function cycleNarrow(back: bool): void {
+        const groups = root.workbench.groups;
+        const onList = root.pageStack.currentItem !== root.workbench;
+        if (onList && App.layout.allTabs.count === 0) {
+            return;
+        }
+        const at = onList ? (back ? groups.count : -1) : root.focusedIndex();
+        const to = at + (back ? -1 : 1);
+        if (to < 0 || to >= groups.count) {
+            root.backToList();
+            Qt.callLater(() => listPage.conversations.forceActiveFocus(Qt.TabFocusReason));
+            return;
+        }
+        App.layout.focus((groups.itemAt(to) as GroupView).groupId);
+        if (onList) {
+            root.showChatColumn();
+        }
+        Qt.callLater(() => root.activeChat?.timeline.rowList.forceActiveFocus(Qt.TabFocusReason));
+    }
+
+    // The side area's stop of F6: the list page, the Accounts view, or none while the side area is hidden (the strip
+    // is no stop of F6).
+    function sideStop(): Item {
+        if (root.sideHidden) {
+            return null;
+        }
+        return root.accountsShownNow ? accountsView : listPage;
+    }
+
+    // The stops of F6 in reading order: the side area first at the left edge, last at the right edge (L6c).
+    function stopsOf(groups: var): var {
+        const stops = [];
+        for (let i = 0; i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.page.open) {
+                stops.push(view.page);
             }
-            return;
         }
-        if (!root.bothShown) {
-            root.showActive();
-            return;
-        }
-        const chatAt = root.stackIndex(root.chatPage);
-        const sideAt = root.stackIndex(root.sideChatPage);
-        if (chatAt < 0) {
-            if (sideAt >= 0) {
-                // Wide again after a narrow window showed the second chat alone: the first goes before it.
-                pageStack.insertPage(sideAt, root.freshChat());
+        const side = root.sideStop();
+        if (side !== null) {
+            if (root.sideRight) {
+                stops.push(side);
+            } else {
+                stops.unshift(side);
             }
-            // (No chat column now, as under the stand-in: the split waits for it.)
-            return;
         }
-        if (sideAt < 0) {
-            pageStack.insertPage(chatAt + 1, root.freshSide());
-        }
+        return stops;
     }
 
-    // The second chat page to push: one that left the stack is made anew (as `freshChat` does).
-    function freshSide(): ChatPage {
-        if (root.sideChatPage !== null && !root.inStack(root.sideChatPage)) {
-            root.sideChatPage.composer.switchTo(0);
-            root.sideChatPage.destroy();
-            root.sideChatPage = null;
-        }
-        if (root.sideChatPage === null) {
-            root.sideChatPage = sideChatComponent.createObject(root) as ChatPage;
-        }
-        return root.sideChatPage;
-    }
-
-    // The side page leaves the stack; `destroy`: the split is over, the page goes.
-    function dropSide(destroy: bool): void {
-        const side = root.sideChatPage;
-        if (side === null) {
-            return;
-        }
-        if (root.inStack(side)) {
-            pageStack.removePage(side);
-        }
-        if (destroy) {
-            side.composer.switchTo(0);
-            side.destroy();
-            root.sideChatPage = null;
-        }
-    }
-
-    // A narrow window shows the active chat only: while a chat is what it shows (not the list alone, not a
-    // page over the chat), the chat page after the list is the active pane's and the other is not in the stack.
-    function showActive(): void {
-        if (root.bothShown || root.chatPage === null) {
-            return;
-        }
-        const last = pageStack.lastItem;
-        if (pageStack.depth < 2 || last === null || (last !== root.chatPage && last !== root.sideChatPage)) {
-            return;
-        }
-        const second = App.split && App.activePane === 1;
-        const other = second ? root.chatPage : root.sideChatPage;
-        if (other !== null && root.inStack(other)) {
-            pageStack.removePage(other);
-        }
-        const want = second ? root.freshSide() : root.freshChat();
-        if (pageStack.lastItem !== want) {
-            pageStack.push(want);
-        }
-        pageStack.currentIndex = pageStack.depth - 1;
-    }
-
-    // F6 and Shift+F6: the keyboard goes list, first chat, second chat (the timeline's rows, the first stop
-    // of the chat), and round; without a split the list and the chat take turns.
     function cycleFocus(back: bool): void {
-        if (!root.bothShown) {
-            // A split that shows one chat: F6 and Shift+F6 switch to the other one.
-            if (App.split && root.splitLayout === "one" && root.activeChat !== null && root.activeChat.open) {
-                App.activatePane(1 - App.activePane);
-                Qt.callLater(() => root.activeChat?.timeline.rowList.forceActiveFocus(Qt.TabFocusReason));
-            }
+        if (root.workbench === null) {
             return;
         }
-        const stops = [listPage];
-        if (root.chatPage !== null && root.chatPage.open) {
-            stops.push(root.chatPage);
+        const groups = root.workbench.groups;
+        if (!root.wideScreen) {
+            root.cycleNarrow(back);
+            return;
         }
-        if (App.split && root.sideChatPage !== null && root.sideChatPage.open && root.inStack(root.sideChatPage)) {
-            stops.push(root.sideChatPage);
-        }
+        const stops = root.stopsOf(groups);
         let at = -1;
         const focused = root.activeFocusItem;
         for (let i = 0; i < stops.length; ++i) {
@@ -403,48 +688,122 @@ Kirigami.ApplicationWindow {
                 at = i;
             }
         }
+        if (stops.length === 0) {
+            return;
+        }
         const next = stops[(at + (back ? stops.length - 1 : 1) + stops.length) % stops.length];
         if (next === listPage) {
             listPage.conversations.forceActiveFocus(Qt.TabFocusReason);
+        } else if (next === accountsView) {
+            accountsView.panel.tabEntry.forceActiveFocus(Qt.TabFocusReason);
         } else {
             next.timeline.rowList.forceActiveFocus(Qt.TabFocusReason);
         }
     }
 
-    // The keyboard entering a pane makes it the active one ("focus decides"; a press does it in `ChatPage`).
-    // Only in a wide window: a narrow one shows the active pane's page alone (`showActive`), so the page that
-    // takes the keyboard there follows the active pane and never decides it (the start pushes the first chat
-    // page before the split shows its active one).
-    onActiveFocusItemChanged: {
-        const item = root.activeFocusItem;
-        if (!App.split || item === null || !root.bothShown) {
-            return;
-        }
-        if (root.sideChatPage !== null && root.within(item, root.sideChatPage)) {
-            App.activatePane(1);
-        } else if (root.chatPage !== null && root.within(item, root.chatPage)) {
-            App.activatePane(0);
-        }
+    // Whether every group on screen has its rows (the fixture pages `split` and `splitnarrow`): exactly two
+    // groups, the second focused; a narrow window shows the focused one only.
+    function groupsReady(count: int): bool {
+        return root.groupRowsReady(count) && root.focusedIndex() === count - 1;
     }
 
-    Connections {
-        target: App
-        function onSplitChanged(): void {
-            root.syncSplit();
-            root.showActive();
-            if (App.split) {
-                Qt.callLater(() => root.activeChat?.composer.focusInput());
+    // `groupsReady` without the rule for the focus: `count` groups, every one on screen with its rows.
+    function groupRowsReady(count: int): bool {
+        if (root.workbench === null || App.layout.groupCount !== count) {
+            return false;
+        }
+        const groups = root.workbench.groups;
+        for (let i = 0; i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view === null || (!root.wideScreen && !view.focused)) {
+                continue;
+            }
+            if (view.page.chatModel.count <= 0 || view.page.chatModel.loading || view.page.timeline.rowList.count <= 0) {
+                return false;
             }
         }
-        function onActivePaneChanged(): void {
-            root.showActive();
+        return true;
+    }
+
+    // The page `settingstab`: three groups, the chats' with their rows, the focused one (top right) showing Settings.
+    function settingsTabReady(): bool {
+        if (!root.settingsOpen || root.workbench === null || App.layout.groupCount !== 3) {
+            return false;
+        }
+        const groups = root.workbench.groups;
+        for (let i = 0; i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && !view.settingsShown && (view.page.chatModel.count <= 0 || view.page.chatModel.loading || view.page.timeline.rowList.count <= 0)) {
+                return false;
+            }
+        }
+        return root.tabsStand(2);
+    }
+
+    // The page `persontab`: three groups, the top-right one showing the person's page that opened from its chat.
+    function personTabReady(): bool {
+        if (root.workbench === null || App.layout.groupCount !== 3 || !App.layout.detailsShown) {
+            return false;
+        }
+        const groups = root.workbench.groups;
+        for (let i = 0; i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && !view.detailsShown && (view.page.chatModel.count <= 0 || view.page.chatModel.loading || view.page.timeline.rowList.count <= 0)) {
+                return false;
+            }
+        }
+        return root.details.panel?.loaded === true && root.tabsStand(2);
+    }
+
+    // Opens the person's page from the top-right group's chat (its header, as a click does), once that chat is there.
+    function personTabOpen(): void {
+        const view = root.workbench?.groups.itemAt(1) as GroupView;
+        if (view !== null && !App.layout.hasDetails && view.page.open && view.page.detailsShown) {
+            App.layout.focus(view.groupId);
+            view.page.openDetails();
         }
     }
 
-    // Whether the pane that is not active is on screen (the core's notification rule).
-    readonly property ChatPage inactiveChat: App.activePane === 1 ? root.chatPage : root.sideChatPage
-    readonly property bool inactiveShown: App.split && root.inactiveChat !== null && root.inactiveChat.visible && root.inactiveChat.Kirigami.ColumnView.inViewport
-    onInactiveShownChanged: App.setSideShown(root.inactiveShown)
+    // The focused group's row holds `count` tabs (the narrow form's row holds every tab of every group).
+    function tabsStand(count: int): bool {
+        const view = root.workbench !== null ? root.workbench.focusedGroup() : null;
+        return view !== null && view.tabButtons.count === (root.wideScreen ? count : App.layout.allTabs.count);
+    }
+
+    // The place of the focused group among the groups (reading order).
+    function focusedIndex(): int {
+        const groups = root.workbench.groups;
+        for (let i = 0; i < groups.count; ++i) {
+            if ((groups.itemAt(i) as GroupView).groupId === App.layout.focusedGroup) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    // The keyboard entering a group makes it the focused one ("focus decides"; a press does it in `GroupView`).
+    // Only in a wide window: a narrow one shows the focused group alone.
+    onActiveFocusItemChanged: {
+        const item = root.activeFocusItem;
+        if (item === null || !root.wideScreen || root.workbench === null) {
+            return;
+        }
+        const groups = root.workbench.groups;
+        for (let i = 0; i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && !view.focused && root.within(item, view)) {
+                const id = view.groupId;
+                if (root.details.panel !== null) {
+                    // One turn later once the details page has been made: the page takes the keyboard inside the signal of its
+                    // answer, which the App emits while it still holds the source (a layout operation needs it), and a page
+                    // that goes hands the keyboard back to a group by itself, after the change that closed it.
+                    Qt.callLater(() => App.layout.focus(id));
+                } else {
+                    App.layout.focus(id);
+                }
+            }
+        }
+    }
 
     function ensureWelcome(): WelcomePage {
         if (root.welcomePage === null) {
@@ -467,8 +826,70 @@ Kirigami.ApplicationWindow {
         return root.settingsPage;
     }
 
+    // ---- the list page's place in the stack (L6c) ----
+    // The side area at the END of the window needs its column last (Kirigami's ColumnView lays columns out in the
+    // stack's order), the list page is the stack's page 0 for everything else. Every function that pushes, pops or
+    // counts pages from the first one starts with `listFirst()`; `syncList()` (after the depth, the edge or the form
+    // changed) puts the list last again. One move, idempotent, the current page and the keyboard stay as they were.
+    function listIndex(): int {
+        return root.stackIndex(listPage);
+    }
+    function moveList(to: int): void {
+        const from = root.listIndex();
+        if (from < 0 || from === to) {
+            return;
+        }
+        const current = root.pageStack.currentItem;
+        const focus = root.activeFocusItem;
+        root.pageStack.movePage(from, to);
+        root.nudgeLayout();
+        Qt.callLater(root.nudgeLayout);
+        const at = root.stackIndex(current);
+        if (at >= 0 && root.pageStack.currentIndex !== at) {
+            root.pageStack.currentIndex = at;
+        }
+        if (focus !== null && root.activeFocusItem !== focus) {
+            focus.forceActiveFocus();
+        }
+    }
+    // One pixel more for one turn of the event loop, then back: ColumnView lays out on a real change of size.
+    // (It is taken back by a timer: with the change and its undoing in one turn, a loaded window polishes once and
+    // sees no change.)
+    function nudgeLayout(): void {
+        root.layoutNudge = 1;
+        nudgeTimer.restart();
+    }
+    Timer {
+        id: nudgeTimer
+        interval: 60
+        onTriggered: root.layoutNudge = 0
+    }
+    // The list column's width or the overlay changed with the list last: the columns are laid out again (ColumnView
+    // sizes the filling page before the list's new width is known).
+    onListColumnChanged: Qt.callLater(root.nudgeAfterWidth)
+    onOverlayShiftChanged: Qt.callLater(root.nudgeAfterWidth)
+    function nudgeAfterWidth(): void {
+        if (root.sideRight && root.listIndex() > 0) {
+            root.nudgeLayout();
+        }
+    }
+    function listFirst(): void {
+        root.moveList(0);
+    }
+    function syncList(): void {
+        root.moveList(root.listWanted ? root.pageStack.depth - 1 : 0);
+    }
+    onListWantedChanged: Qt.callLater(root.syncList)
+    Connections {
+        target: root.pageStack
+        function onDepthChanged(): void {
+            Qt.callLater(root.syncList);
+        }
+    }
+
     // Pops every page after `page` (which stays).
     function popAfter(page: Kirigami.Page): void {
+        root.listFirst();
         while (pageStack.depth > 1 && pageStack.lastItem !== page) {
             pageStack.pop();
         }
@@ -489,6 +910,7 @@ Kirigami.ApplicationWindow {
     // no page row (TypeErrors in NavigationButtons, ToolBarPageHeader warnings). Only a stack
     // that does not start with the list is built anew.
     function popToList(): void {
+        root.listFirst();
         if (pageStack.depth > 0 && pageStack.get(0) === listPage) {
             while (pageStack.depth > 1) {
                 pageStack.pop();
@@ -505,6 +927,7 @@ Kirigami.ApplicationWindow {
     // (The pages hold no state of their own that the new one lacks, but the chat page's
     // composer text: it is saved as the draft first, as when the conversation changes.)
     function pushWelcome(): void {
+        root.listFirst();
         if (root.welcomePage !== null && !root.inStack(root.welcomePage)) {
             root.welcomePage.destroy();
             root.welcomePage = null;
@@ -513,30 +936,12 @@ Kirigami.ApplicationWindow {
     }
 
     function pushLink(): void {
+        root.listFirst();
         if (root.linkPage !== null && !root.inStack(root.linkPage)) {
             root.linkPage.destroy();
             root.linkPage = null;
         }
         pageStack.push(root.ensureLink());
-    }
-
-    function pushSettings(): void {
-        if (root.settingsPage !== null && !root.inStack(root.settingsPage)) {
-            root.settingsPage.destroy();
-            root.settingsPage = null;
-        }
-        pageStack.push(root.ensureSettings());
-    }
-
-    // The chat page to put into the stack: the existing one, or a new one when it left the
-    // stack.
-    function freshChat(): ChatPage {
-        if (root.chatPage !== null && !root.inStack(root.chatPage)) {
-            root.chatPage.composer.switchTo(0);
-            root.chatPage.destroy();
-            root.chatPage = null;
-        }
-        return root.ensureChat();
     }
 
     // The list, and beside it in a wide window the chat column. (Also called by name from
@@ -553,16 +958,15 @@ Kirigami.ApplicationWindow {
         // (After a link, the welcome and link pages are popped.)
         root.popToList();
         if (root.wideScreen) {
-            if (later && !root.framed && root.chatPage === null) {
+            if (later && !root.framed && root.workbench === null) {
                 root.chatPending = true;
                 root.standIn = standInComponent.createObject(root) as Kirigami.Page;
                 pageStack.push(root.standIn);
             } else {
-                pageStack.push(root.freshChat());
+                pageStack.push(root.freshBench());
             }
             pageStack.currentIndex = 0;
         }
-        root.syncSplit();
         // In the stack the list has its size: its rows can come (with the first frame).
         listPage.showRows();
     }
@@ -573,6 +977,7 @@ Kirigami.ApplicationWindow {
         if (page === null) {
             return;
         }
+        root.listFirst();
         root.standIn = null;
         if (pageStack.depth > 1 && pageStack.lastItem === page) {
             pageStack.pop();
@@ -583,6 +988,7 @@ Kirigami.ApplicationWindow {
     // The chat page takes its column in a wide window: in place of the stand-in, or beside
     // a list that is still alone.
     function attachChat(): void {
+        root.listFirst();
         root.chatPending = false;
         if (!App.hasAccounts || !root.wideScreen) {
             root.dropStandIn();
@@ -594,24 +1000,36 @@ Kirigami.ApplicationWindow {
             // (`replace` acts on the current page and drops what follows it: with the list
             // current it would replace the list.)
             pageStack.currentIndex = 1;
-            pageStack.replace(root.freshChat());
+            pageStack.replace(root.freshBench());
             pageStack.currentIndex = 0;
             page.destroy();
-            root.syncSplit();
             return;
         }
         root.dropStandIn();
         if (pageStack.depth === 1 && pageStack.lastItem === listPage) {
-            pageStack.push(root.freshChat());
+            pageStack.push(root.freshBench());
             pageStack.currentIndex = 0;
         }
-        root.syncSplit();
     }
 
     // Opens chat `id`. ONE argument: the dev control calls it by that signature
     // (`dev/exec.rs`, `invoke_qml_number`; `dev_control` `drives_the_fixture_ui`).
     function openConversation(id: real): void {
         root.openChatAt(id, 0);
+    }
+
+    // The chat column after the list shows the workbench: the list and the workbench (wide), or the workbench
+    // with the focused group alone (narrow; the list one Back away).
+    function showChatColumn(): void {
+        root.listFirst();
+        const bench = root.freshBench();
+        if (pageStack.depth > 1 && pageStack.get(1) === bench) {
+            root.popAfter(bench);
+        } else {
+            root.popToList();
+            pageStack.push(bench);
+        }
+        pageStack.currentIndex = 1;
     }
 
     // Opens chat `id`; at `message` when one is given (a hit of the message search): the chat
@@ -621,6 +1039,8 @@ Kirigami.ApplicationWindow {
         root.chatOpenedEarly = true;
         // Opening a chat any way that is not a pick of the chooser ends the chooser.
         root.choosingBeside = false;
+        // (The narrow form's Back goes to the Search tab only from the chat a hit of the tab opened: `SearchTab.pick` sets it again.)
+        root.searchTab.backWanted = false;
         if (message !== 0) {
             App.openSearchResult(id, message);
         } else {
@@ -628,19 +1048,7 @@ Kirigami.ApplicationWindow {
         }
         root.chatPending = false;
         root.dropStandIn();
-        // Keep the chat page when it already follows the list. Otherwise pop down to the list
-        // (a clear is what printed the NavigationButtons TypeErrors) and push a chat page:
-        // one that left the stack is made anew (`freshChat`).
-        const chat = root.chatPage;
-        if (chat !== null && root.pageStack.depth > 1 && root.pageStack.get(1) === chat) {
-            // (The second chat of a split stays.)
-            root.popAfter(root.sideChatPage !== null && root.inStack(root.sideChatPage) ? root.sideChatPage : chat);
-        } else {
-            root.popToList();
-            pageStack.push(root.freshChat());
-        }
-        root.syncSplit();
-        pageStack.currentIndex = 1;
+        root.showChatColumn();
     }
 
     // The user chose chat `id` (a click on the list, the step keys, the quick switch, a
@@ -649,7 +1057,7 @@ Kirigami.ApplicationWindow {
     // (F3): `leavingLink` asks first when something would be lost, and acts at once
     // otherwise. `then` runs after the chat is open; `message` (a search hit) is where it opens.
     function openingChat(id: real, then: var, message = 0, pick = false): void {
-        // The chooser of "Open Chat Beside" stands: a PICK (list click, Return, the quick switch, a search
+        // The chooser of "Open to the Side" stands: a PICK (list click, Return, the quick switch, a search
         // hit) opens beside; every other way to open a chat (`pick` false) just ends it (`openChatAt`).
         const beside = pick && root.choosingBeside;
         root.choosingBeside = false;
@@ -670,6 +1078,7 @@ Kirigami.ApplicationWindow {
     // Desktop's rule). A notification does not (`openFromActivation`): it opens its chat and
     // leaves the list as it is.
     function pickedChat(id: real): void {
+        root.closeOverlay();
         root.openingChat(id, () => App.revealChat(id), 0, true);
     }
 
@@ -677,19 +1086,23 @@ Kirigami.ApplicationWindow {
     // as it is, as for a notification (decisions M4): no archive view, the search and its hits
     // stay.
     function pickedHit(id: real, message: real): void {
+        root.closeOverlay();
         root.openingChat(id, null, message, true);
     }
 
-    // ---- the second chat beside the first (split view) ----
-    // The chooser of the header's "Open Chat Beside": the list shows a banner and the NEXT chat picked
-    // there opens beside the open one (`openingChat`'s `pick`). Escape, the banner's close button, F3 and
-    // any other way of opening a chat end it; so does the open chat going away.
+    // ---- the chat opened beside the focused one ----
+    // The chooser of "Open to the Side": the list shows a banner and the NEXT chat picked there opens to the
+    // side of the focused group (`openingChat`'s `pick`). Escape, the banner's close button, F3 and any other
+    // way of opening a chat end it; so does the open chat going away.
     property bool choosingBeside: false
-    // The name the banner shows (the open chat's, as it was when the chooser started).
+    // The fixture pages `split` and `splitpick` (once): the keyboard's tries, and the chooser started.
+    property int pageSetupSplitTries: 0
+    property bool pageSetupPickStarted: false
+    // The name the banner shows (the focused chat's, as it was when the chooser started).
     property string choosingName: ""
 
     function startChoosing(): void {
-        if (App.split || root.activeTimeline.conversationId === 0) {
+        if (root.activeTimeline.conversationId === 0) {
             return;
         }
         root.choosingName = root.activeTimeline.title;
@@ -706,35 +1119,49 @@ Kirigami.ApplicationWindow {
         root.choosingBeside = false;
     }
 
-    // Chat `id` opens in the second pane (the row menu's "Open in Split View", a pick of the chooser) and
-    // that pane is active; a chat a pane shows already is only activated (`App.openInSplit`).
+    // Chat `id` opens to the side of the focused group (the row menu's "Open to the Side", a pick of the
+    // chooser) and that group is focused; a chat that has a tab is only revealed (the layout's rule).
     function openBeside(id: real): void {
         root.chatOpenedEarly = true;
         root.choosingBeside = false;
-        App.openInSplit(id);
+        App.layout.openChat(id, false, "beside");
         root.chatPending = false;
         root.dropStandIn();
         if (!root.wideScreen && root.pageStack.depth > 0 && root.pageStack.get(0) === listPage) {
-            // The list stood alone (the chooser): now the active chat alone.
-            root.popToList();
-            const want = App.split && App.activePane === 1 ? root.freshSide() : root.freshChat();
-            pageStack.push(want);
-            pageStack.currentIndex = pageStack.depth - 1;
+            // The list stood alone (the chooser): now the focused group alone.
+            root.showChatColumn();
         }
-        root.syncSplit();
     }
 
-    // Closes the chat in pane `pane` (the header's Close Chat, the list's hover button and row menu): one chat
-    // closes into the placeholder, with the split the other chat stays alone (as the main one when the main
-    // closed). The keyboard goes to the conversation list every time, whose current row is the chat that
-    // stays (or none); a narrow window shows the list (a chat that stays is not pushed over it).
-    function closeChat(pane: int): void {
-        if (pane < 0) {
+    // Closes the tab `tab` (a tab's close button or middle click, the menu's Close Chat): the group goes with
+    // its last tab. While a tab is left the workbench stays (a narrow window too) and the keyboard goes to the
+    // composer of the tab that becomes active, in its group (the group that takes the focus when the focused one
+    // went); closing the last tab of all shows the list with the keyboard on it (Design §4).
+    function closeChatTab(tab: int): void {
+        if (tab <= 0) {
             return;
         }
         root.choosingBeside = false;
-        App.closePane(pane);
-        root.syncSplit();
+        App.layout.close(tab);
+        if (App.layout.allTabs.count > 0) {
+            Qt.callLater(root.focusActiveComposer);
+            return;
+        }
+        root.listAfterClose();
+    }
+
+    // The list's own Close (its hover button and row menu): what stays open is left alone and the keyboard stays on
+    // the list (a narrow window keeps showing it).
+    function closeChatFromList(tab: int): void {
+        if (tab <= 0) {
+            return;
+        }
+        root.choosingBeside = false;
+        App.layout.close(tab);
+        root.listAfterClose();
+    }
+
+    function listAfterClose(): void {
         if (!root.wideScreen) {
             root.popAfter(listPage);
             pageStack.currentIndex = 0;
@@ -742,18 +1169,49 @@ Kirigami.ApplicationWindow {
         Qt.callLater(() => listPage.conversations.forceActiveFocus(Qt.TabFocusReason));
     }
 
-    // The two chats exchange places. Each page saves its typed text as its chat's draft first; the chats'
-    // pages then show the other draft when their timelines change chat (`Composer.switchTo`). `fromChat`: the
-    // press came from a chat header, so the keyboard goes to the composer of the active chat (the pane that
-    // had it now shows the other chat); from the list it stays where it is.
-    function swapChats(fromChat: bool): void {
-        if (!App.split) {
+    // The keyboard goes to the composer of the focused group's shown chat (its timeline when no chat is shown).
+    function focusActiveComposer(): void {
+        if (App.layout.settingsShown) {
+            root.focusSettings();
             return;
         }
-        root.chatPage?.composer.keepDraft();
-        root.sideChatPage?.composer.keepDraft();
-        App.swapPanes();
-        root.showActive();
+        if (App.layout.detailsShown) {
+            root.details.panel?.forceActiveFocus();
+            return;
+        }
+        if (App.layout.viewerShown) {
+            root.viewerTab.item?.grab();
+            return;
+        }
+        if (App.layout.searchShown) {
+            root.searchTab.focusBack();
+            return;
+        }
+        const page = root.activeChat;
+        if (page === null || !page.open) {
+            return;
+        }
+        page.composer.focusInput();
+    }
+
+    // The narrow form's Back: the list alone.
+    function backToList(): void {
+        if (root.searchTab.backToTab()) {
+            return;
+        }
+        root.popAfter(listPage);
+        pageStack.currentIndex = 0;
+    }
+
+    // The two groups exchange places (the slots stay with the groups: nothing in the pages moves). `fromChat`: the
+    // press came from a chat's toolbar, so the keyboard goes to the composer of the focused chat; from the list
+    // it stays where it is.
+    function swapChats(fromChat: bool): void {
+        if (App.layout.groupCount !== 2 || root.workbench === null) {
+            return;
+        }
+        const groups = root.workbench.groups;
+        App.layout.swap((groups.itemAt(0) as GroupView).groupId, (groups.itemAt(1) as GroupView).groupId);
         if (fromChat) {
             Qt.callLater(() => root.activeChat?.composer.focusInput());
         }
@@ -763,14 +1221,8 @@ Kirigami.ApplicationWindow {
         root.leavingLink(() => root.openBeside(id));
     }
 
-    // F3: with the split on it closes the inactive pane; off, a list row whose chat is not open opens
-    // beside, else the chooser starts (or, standing, ends).
+    // F3: a list row whose chat has no tab opens to the side; else the chooser starts (or, standing, ends).
     function splitKey(): void {
-        if (App.split) {
-            root.choosingBeside = false;
-            App.closePane(1 - App.activePane);
-            return;
-        }
         if (root.choosingBeside) {
             root.endChoosing();
             return;
@@ -779,7 +1231,7 @@ Kirigami.ApplicationWindow {
             return;
         }
         const row = listPage.conversations.activeFocus ? listPage.conversations.currentItem as ConversationDelegate : null;
-        if (row !== null && row.conversationId !== 0 && App.paneOf(row.conversationId) < 0) {
+        if (row !== null && row.conversationId !== 0 && !App.layout.hasTab(row.conversationId)) {
             root.askedBeside(row.conversationId);
             return;
         }
@@ -849,6 +1301,7 @@ Kirigami.ApplicationWindow {
             "network": network,
             "view": risk
         }) as RiskNoticePage;
+        root.listFirst();
         pageStack.push(root.riskPage);
     }
 
@@ -874,6 +1327,7 @@ Kirigami.ApplicationWindow {
 
     // Back from linking: the welcome page, or the list when accounts exist.
     function leaveLink(): void {
+        root.listFirst();
         if (App.hasAccounts) {
             root.showList();
         } else if (pageStack.depth > 0 && pageStack.get(0) === listPage) {
@@ -885,10 +1339,178 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Settings is a pinned tab of the focused group (once in the window): made when first needed, then shown in the
+    // group's page area (`placeSettings`).
     function openSettings(): void {
+        // (As for a chat opened before the restore: the layout of the last run does not replace this tab.)
+        root.chatOpenedEarly = true;
         root.attachOrDrop();
-        root.popAfter(listPage);
-        root.pushSettings();
+        root.choosingBeside = false;
+        root.ensureSettings();
+        App.layout.openSettings();
+        root.showChatColumn();
+        Qt.callLater(root.focusSettings);
+    }
+
+    // The keyboard goes to the Settings page.
+    function focusSettings(): void {
+        if (root.settingsPage !== null && App.layout.settingsShown) {
+            root.settingsPage.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+
+    // Whether the focused group shows the Settings page now.
+    readonly property bool settingsOpen: root.settingsPage !== null && App.layout.settingsShown && root.settingsPage.visible
+
+    // The group that shows Settings, or null.
+    function settingsView(): GroupView {
+        const groups = root.workbench?.groups ?? null;
+        for (let i = 0; groups !== null && i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.settingsShown) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    // Puts the Settings page (or its About page) into the page area of the group that shows it; a page no group
+    // shows is hidden and back at Settings next time.
+    function placeSettings(): void {
+        const view = root.settingsView();
+        // A restored Settings tab makes the page when its group shows it.
+        const page = view !== null ? root.ensureSettings() : root.settingsPage;
+        if (page === null) {
+            return;
+        }
+        if (view === null) {
+            page.closeAbout();
+            page.visible = false;
+            return;
+        }
+        root.fillHost(page, view.settingsHost, page.about === null);
+        if (page.about !== null) {
+            root.fillHost(page.about, view.settingsHost, true);
+        }
+    }
+
+    // The group that shows the viewer tab, or null.
+    function viewerView(): GroupView {
+        const groups = root.workbench?.groups ?? null;
+        for (let i = 0; groups !== null && i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.viewerShown) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    // The viewer item is put into the page area of the group that shows the tab, or Full Window's layer.
+    function placeViewer(): void {
+        root.viewerTab.place();
+    }
+
+    // The group that shows the Search tab, or null.
+    function searchViewOf(): GroupView {
+        const groups = root.workbench?.groups ?? null;
+        for (let i = 0; groups !== null && i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.searchShown) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    // The Search tab's content is put into the page area of the group that shows the tab; with none it is hidden.
+    function placeSearch(): void {
+        const panel = root.searchTab.panel;
+        if (panel === null) {
+            return;
+        }
+        const view = root.searchViewOf();
+        if (view === null) {
+            if (panel.activeFocus) {
+                root.contentItem.forceActiveFocus();
+            }
+            panel.visible = false;
+            return;
+        }
+        root.fillHost(panel, view.searchHost, true);
+    }
+
+    // The window-wide pages are put where the layout shows them.
+    function placePages(): void {
+        root.placeSettings();
+        root.placeDetails();
+        root.placeViewer();
+        root.placeSearch();
+    }
+
+    // The side area shows Chats again (the search went to the tab).
+    function showChatsSide(): void {
+        if (root.stripShown) {
+            App.layout.setSideView("chats");
+        }
+        if (root.sideView === "chats" && App.archiveShown) {
+            listPage.closeArchive();
+        }
+    }
+
+    // The chat page that shows chat `conv`, or null.
+    function chatPageOf(conv: real): ChatPage {
+        const groups = root.workbench?.groups ?? null;
+        for (let i = 0; groups !== null && i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.page.chatModel.conversationId === conv) {
+                return view.page;
+            }
+        }
+        return null;
+    }
+
+    // The group that shows the details tab, or null.
+    function detailsView(): GroupView {
+        const groups = root.workbench?.groups ?? null;
+        for (let i = 0; groups !== null && i < groups.count; ++i) {
+            const view = groups.itemAt(i) as GroupView;
+            if (view !== null && view.detailsShown) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    // Puts the details panel into the page area of the group that shows the tab; a panel no group shows is hidden. A tab
+    // shown for a subject the panel was not started for (a restart) starts it first.
+    function placeDetails(): void {
+        const view = root.detailsView();
+        if (view === null) {
+            if (root.details.panel !== null) {
+                // (A hidden item that keeps the keyboard makes Qt give it to the group that had it last: the window's own
+                // content takes it, and whoever asked for the change places it.)
+                if (root.details.panel.activeFocus) {
+                    root.contentItem.forceActiveFocus();
+                }
+                root.details.panel.visible = false;
+            }
+            return;
+        }
+        root.details.prepare();
+        const panel = root.details.panel;
+        if (panel === null) {
+            return;
+        }
+        // (The hold of the timer is the chat's: its model while the chat is shown, else the group's own, which shows none.)
+        panel.chatModel = root.chatPageOf(App.layout.detailsOrigin)?.chatModel ?? view.page.chatModel;
+        root.fillHost(panel, view.detailsHost, true);
+    }
+
+    function fillHost(item: Item, host: Item, shown: bool): void {
+        item.parent = host;
+        item.anchors.fill = host;
+        item.visible = shown;
     }
 
     // Before another page takes the place after the list: the stand-in does not wait there.
@@ -924,6 +1546,10 @@ Kirigami.ApplicationWindow {
             // The page of the rail: a wide window too narrow for the full list and two chats (1000 px is
             // between the two limits at any usual size of the theme's font).
             root.width = 1000;
+        }
+        if (page === "sideright" && App.fixture) {
+            // The grid's three groups with the strip and the side area at the window's right edge (L6c).
+            App.layout.setSideEdge("right");
         }
         // The pages that walk a link: the link page, its QR code, and its states of a
         // history transfer.
@@ -980,11 +1606,9 @@ Kirigami.ApplicationWindow {
         if (showsChat) {
             const chatPage = root.ensureChat();
             if (!root.wideScreen) {
-                pageStack.push(chatPage);
-                // (A split shows its active chat.)
-                root.syncSplit();
+                pageStack.push(root.freshBench());
             }
-            pageStack.currentIndex = 1;
+            pageStack.currentIndex = Math.max(0, root.stackIndex(root.workbench));
             chatPage.pinToOldest = page === "history";
             if (page === "viewer") {
                 viewerShot.start();
@@ -995,6 +1619,11 @@ Kirigami.ApplicationWindow {
         } else if (page === "compact" && App.fixture) {
             // Only on the throwaway fixture profile: the setting is saved.
             App.settings.compact = true;
+        } else if (page === "settingstab") {
+            // The grid's three groups with Settings a tab of the top-right one (the app opened it).
+            root.ensureSettings();
+            root.showChatColumn();
+            pageSetup.start();
         } else if (page === "settings") {
             root.openSettings();
         } else if (page === "expiry" || page === "networks" || page === "appearance" || page === "filters" || page === "filteredit") {
@@ -1029,7 +1658,7 @@ Kirigami.ApplicationWindow {
         } else if (page === "drawer") {
             // The drawer as a sidebar (wide) or opened over the list (narrow).
             if (root.wideScreen) {
-                accountsDrawer.collapsed = false;
+                root.showSide("accounts");
             } else {
                 accountsDrawer.open();
             }
@@ -1041,7 +1670,8 @@ Kirigami.ApplicationWindow {
         if (root.started && !root.chatPending) {
             root.attachChat();
         }
-        Qt.callLater(root.syncSplit);
+        // A narrow window shows the focused group only: the notification rule counts what is on screen.
+        App.layout.setAllShown(root.wideScreen);
     }
 
     onActiveChanged: {
@@ -1050,7 +1680,12 @@ Kirigami.ApplicationWindow {
         }
         App.setPresence(root.active, root.chatShown);
     }
-    onChatShownChanged: App.setPresence(root.active, root.chatShown)
+    // Told one turn later: what the call changes (the layout's focus and so `chatPage`) feeds `chatShown` again,
+    // and a handler that runs inside the binding's own update makes a binding loop.
+    function reportPresence(): void {
+        App.setPresence(root.active, root.chatShown);
+    }
+    onChatShownChanged: Qt.callLater(root.reportPresence)
 
     // Close button: to the tray when one is shown, else quit (§8.8).
     onClosing: close => {
@@ -1076,7 +1711,7 @@ Kirigami.ApplicationWindow {
     // (the field would win those anyway), so the composer and the search field keep every
     // key they take. They stand aside while a dialog, a menu or the picture viewer has the
     // keyboard, and while there is no list to move in.
-    readonly property bool keysActive: root.started && App.hasAccounts && !root.inOverlay(root.activeFocusItem)
+    readonly property bool keysActive: root.started && App.hasAccounts && !root.inOverlay(root.activeFocusItem) && !root.viewerTab.full
     // How the platform writes the keys of the actions that have a control (tooltips).
     readonly property string searchKeys: searchKey.nativeText
     readonly property string settingsKeys: settingsKey.nativeText !== "" ? settingsKey.nativeText : "Ctrl+,"
@@ -1095,10 +1730,11 @@ Kirigami.ApplicationWindow {
     // the chats come back first, as in Signal Desktop). A narrow window shows the chat or a
     // page over the list: the list comes back first.
     function focusSearch(): void {
-        if (pageStack.depth > 0 && pageStack.get(0) === listPage) {
-            pageStack.currentIndex = 0;
+        if (root.stripShown) {
+            root.showSide("search");
+            return;
         }
-        listPage.focusSearch();
+        root.focusSearchField();
     }
 
     // Search in the open chat only (G1i): the same as `focusSearch`, with the chat's chip in the
@@ -1107,8 +1743,16 @@ Kirigami.ApplicationWindow {
         if (root.activeTimeline.conversationId === 0 || !root.activeTimeline.chatSearchable) {
             return;
         }
-        if (pageStack.depth > 0 && pageStack.get(0) === listPage) {
-            pageStack.currentIndex = 0;
+        if (App.layout.hasSearch) {
+            root.searchTab.searchInChat();
+            return;
+        }
+        if (root.stripShown) {
+            App.layout.setSideView("search");
+            App.layout.setSideShown(true);
+        }
+        if (root.listIndex() >= 0) {
+            pageStack.currentIndex = root.listIndex();
         }
         listPage.searchInChat();
     }
@@ -1173,7 +1817,7 @@ Kirigami.ApplicationWindow {
     }
     // Split view: closes the inactive pane; off, opens the focused row's chat beside or starts the chooser.
     Shortcut {
-        sequences: ["F3"]
+        sequences: ["F3", "Ctrl+\\"]
         enabled: root.keysActive && (root.chatKeys || root.choosingBeside)
         onActivated: root.splitKey()
     }
@@ -1186,15 +1830,117 @@ Kirigami.ApplicationWindow {
             listPage.conversations.forceActiveFocus(Qt.TabFocusReason);
         }
     }
+    // Full Window of the viewer (L8a): F11 lifts the viewer over the whole window and puts it back, while a viewer tab is
+    // shown in the focused group or Full Window stands.
     Shortcut {
-        sequences: ["Alt+Down", "Ctrl+PgDown", "Ctrl+Tab"]
+        sequences: ["F11"]
+        enabled: root.viewerTab.item !== null && (App.layout.viewerShown || root.viewerTab.full)
+        onActivated: root.viewerTab.toggleFull()
+    }
+    // Ctrl+W: the focused group's active tab, else (no tab, no workbench) the window.
+    function closeKeyPressed(): void {
+        if (root.workbench !== null) {
+            wbKeys.closeKey();
+        } else {
+            root.close();
+        }
+    }
+
+    // The next and the previous chat of the list.
+    Shortcut {
+        sequences: ["Alt+Down"]
         enabled: root.keysActive
         onActivated: root.stepConversation(1)
     }
     Shortcut {
-        sequences: ["Alt+Up", "Ctrl+PgUp", "Ctrl+Shift+Tab", "Ctrl+Backtab"]
+        sequences: ["Alt+Up"]
         enabled: root.keysActive
         onActivated: root.stepConversation(-1)
+    }
+
+    // The workbench's keys (L6a, Design §6; VS Code's tab keys): they act on the focused group (`WorkbenchKeys`).
+    readonly property bool tabKeys: root.keysActive && root.workbench !== null
+    readonly property alias tabSwitch: tabSwitcher
+    WorkbenchKeys {
+        id: wbKeys
+
+        win: root
+        switcher: tabSwitcher
+    }
+    TabSwitcher {
+        id: tabSwitcher
+
+        onPicked: tab => {
+            App.layout.activate(tab);
+            wbKeys.finish();
+        }
+    }
+    // The recently used tab, with the switcher while Ctrl is held.
+    Shortcut {
+        sequences: ["Ctrl+Tab"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.recent(true)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.recent(false)
+    }
+    Shortcut {
+        sequences: ["Ctrl+PgDown"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.place(true)
+    }
+    Shortcut {
+        sequences: ["Ctrl+PgUp"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.place(false)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+T"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.reopen()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Alt+Left"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.toGroup(-1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Alt+Right"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.toGroup(1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+PgUp"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.inRow(-1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+PgDown"]
+        enabled: root.tabKeys
+        onActivated: wbKeys.inRow(1)
+    }
+    // Group n (Ctrl+1 .. Ctrl+8) and tab n (Alt+1 .. Alt+9).
+    Instantiator {
+        model: 8
+        delegate: Shortcut {
+            required property int index
+
+            sequences: ["Ctrl+" + (index + 1)]
+            enabled: root.tabKeys
+            onActivated: wbKeys.groupNumber(index + 1)
+        }
+    }
+    Instantiator {
+        model: 9
+        delegate: Shortcut {
+            required property int index
+
+            sequences: ["Alt+" + (index + 1)]
+            enabled: root.tabKeys
+            onActivated: wbKeys.tabNumber(index + 1)
+        }
     }
     // Archive the open chat; take it back into the chats. Ctrl+Shift+U is IBus's Unicode entry
     // on some setups (it then never reaches the window).
@@ -1214,12 +1960,20 @@ Kirigami.ApplicationWindow {
         enabled: root.keysActive
         onActivated: root.leavingLink(root.openSettings)
     }
-    // Close follows the close button (to the tray, or quit); quit always quits, also from
-    // a dialog.
+    // Close closes the focused group's active tab; with no tab open it follows the close button (to the tray,
+    // or quit). Quit always quits, also from a dialog.
+    // (A platform that defines no Close key gets Ctrl+W beside it; one sequence twice in a Shortcut is ambiguous.)
     Shortcut {
-        sequences: [StandardKey.Close, "Ctrl+W"]
+        id: closeKey
+
+        sequences: [StandardKey.Close]
         enabled: !root.inOverlay(root.activeFocusItem)
-        onActivated: root.close()
+        onActivated: root.closeKeyPressed()
+    }
+    Shortcut {
+        sequences: ["Ctrl+W"]
+        enabled: closeKey.nativeText === "" && !root.inOverlay(root.activeFocusItem)
+        onActivated: root.closeKeyPressed()
     }
     Shortcut {
         sequences: [StandardKey.Quit, "Ctrl+Q"]
@@ -1245,11 +1999,11 @@ Kirigami.ApplicationWindow {
     Binding {
         target: listPage.searchField.KeyNavigation
         property: "backtab"
-        value: accountsDrawer.modal ? root.menuButton : accountsDrawer.tabEntry
+        value: root.wideScreen ? (root.sideRight ? root.composerStop ?? root.timelineStop : sideStrip.viewButton(sideStrip.tabView)) : root.menuButton
     }
     // Kirigami's closed menu button of a narrow window: the list page toolbar's private
     // `HandleButton`, the one item there whose `drawer` is ours (null when there is none).
-    readonly property Item menuButton: accountsDrawer.modal ? root.handleIn(listPage.globalToolBarItem) : null
+    readonly property Item menuButton: !root.wideScreen ? root.handleIn(listPage.globalToolBarItem) : null
     // (`var`: the button's `drawer` is a member of Kirigami's private type, not of `Item`.)
     function handleIn(item: var): Item {
         if (item === null) {
@@ -1270,7 +2024,7 @@ Kirigami.ApplicationWindow {
         target: accountsDrawer
         // The keyboard that opened the modal panel goes into it, not behind its dim.
         function onOpened(): void {
-            if (accountsDrawer.modal && root.menuButton !== null && root.menuButton.activeFocus) {
+            if (!root.wideScreen && root.menuButton !== null && root.menuButton.activeFocus) {
                 accountsDrawer.tabEntry.forceActiveFocus(Qt.TabFocusReason);
             }
         }
@@ -1289,30 +2043,45 @@ Kirigami.ApplicationWindow {
     Binding {
         target: listPage.conversations.KeyNavigation
         property: "tab"
-        value: root.archiveStop !== null ? root.archiveStop : root.timelineStop
+        value: root.archiveStop !== null ? root.archiveStop : root.afterList
     }
     Binding {
         target: root.archiveStop ? root.archiveStop.KeyNavigation : null
         property: "tab"
-        value: root.timelineStop
+        value: root.afterList
     }
+    // After the list: the timeline at the left edge, the strip's stop at the right edge (the strip is the last column).
+    readonly property Item afterList: root.sideRight ? sideStrip.viewButton(sideStrip.tabView) : root.timelineStop
     Binding {
         target: root.timelineStop ? root.timelineStop.KeyNavigation : null
         property: "backtab"
-        value: root.archiveStop !== null ? root.archiveStop : listPage.conversations
+        value: root.sideRight ? null : (root.archiveStop !== null ? root.archiveStop : listPage.conversations)
     }
     Binding {
         target: root.timelineStop ? root.timelineStop.KeyNavigation : null
         property: "tab"
-        value: root.composerStop
+        value: root.composerStop ?? (root.sideRight ? listPage.searchField : null)
     }
     Binding {
         target: root.composerStop ? root.composerStop.KeyNavigation : null
         property: "backtab"
         value: root.timelineStop
     }
+    Binding {
+        target: root.composerStop ? root.composerStop.KeyNavigation : null
+        property: "tab"
+        value: root.sideRight ? listPage.searchField : null
+    }
+    // The strip's stop at the right edge: Shift+Tab goes back to the archive entry or the list.
+    Binding {
+        target: root.sideRight ? sideStrip.viewButton(sideStrip.tabView)?.KeyNavigation : null
+        property: "backtab"
+        value: root.archiveStop !== null ? root.archiveStop : listPage.conversations
+    }
 
     Component.onCompleted: {
+        // (`columnsMirrored`: the stack's own margins follow the columns; its pages keep the window's mirroring.)
+        root.pageStack.LayoutMirroring.enabled = Qt.binding(() => root.columnsMirrored);
         if (App.loaded) {
             root.start();
         }
@@ -1362,13 +2131,13 @@ Kirigami.ApplicationWindow {
         if (root.openChat === 0) {
             root.choosingBeside = false;
         }
-        if (root.openChat === 0 && !root.wideScreen && root.activeChat !== null && root.pageStack.lastItem === root.activeChat && root.pageStack.depth > 1) {
-            Qt.callLater(root.backToList);
+        if (root.openChat === 0 && !root.wideScreen && root.workbench !== null && root.pageStack.lastItem === root.workbench && root.pageStack.depth > 1) {
+            Qt.callLater(root.backToListWhenEmpty);
         }
     }
 
-    function backToList(): void {
-        if (root.activeTimeline.conversationId === 0 && root.activeChat !== null && root.pageStack.lastItem === root.activeChat) {
+    function backToListWhenEmpty(): void {
+        if (root.activeTimeline.conversationId === 0 && !App.layout.settingsShown && !App.layout.detailsShown && !App.layout.viewerShown && !App.layout.searchShown && root.workbench !== null && root.pageStack.lastItem === root.workbench) {
             root.popAfter(listPage);
         }
     }
@@ -1411,23 +2180,9 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // One ask of the restore; true when it is over. A split the restore made (not one a page made) ends with
-    // the left chat active.
+    // One ask of the restore; true when it is over: the whole saved layout comes back (groups, tabs, the focus).
     function restoreStep(): bool {
-        const wasSplit = App.split;
-        if (!App.restoreChats(root.restoreTries++ >= 30)) {
-            return false;
-        }
-        if (App.split && !wasSplit) {
-            // Both chats reopened: the left one ends active. The split's own start puts the keyboard in the
-            // active pane a moment later (`onSplitChanged`) and a focus that lands in the right chat
-            // would activate it, so the left chat takes it back after that.
-            Qt.callLater(() => {
-                App.activatePane(0);
-                root.chatPage?.composer.focusInput();
-            });
-        }
-        return true;
+        return App.restoreChats(root.restoreTries++ >= 30);
     }
 
     Connections {
@@ -1489,10 +2244,13 @@ Kirigami.ApplicationWindow {
             id: viewerItem
             onClosed: {
                 // A viewer opened from a gallery has its own query (the slot "viewer"): it ends with the
-                // viewer, unless another viewer took the slot meanwhile (this one closes after its
-                // transition, and the new one may have been opened already).
-                if (viewerItem.gallery !== "" && root.imageViewer === viewerItem) {
-                    App.closeChatMedia("viewer");
+                // viewer, unless another viewer took the slot meanwhile (`openAlbumViewer` names the new one
+                // before the old one ends).
+                if (root.imageViewer === viewerItem) {
+                    if (viewerItem.gallery !== "") {
+                        App.closeChatMedia("viewer");
+                    }
+                    root.imageViewer = null;
                 }
                 destroy();
             }
@@ -1554,23 +2312,31 @@ Kirigami.ApplicationWindow {
     // "media") the viewer follows the message through its OWN query (`App.showGalleryViewer`, made by
     // the caller before: the whole album, read at the message) instead of the open timeline's rows.
     function openAlbumViewer(items: var, index: int, message: real, gallery: var): ImageViewer {
-        // One viewer at a time: one that is still open is closed before the new one opens.
-        if (root.imageViewer !== null && root.imageViewer.visible) {
-            root.imageViewer.close();
-        }
         if (typeof gallery !== "string" || gallery === "") {
             // (A viewer of the timeline's: nothing of a gallery's own query is left behind.)
             App.closeChatMedia("viewer");
         }
-        const viewer = viewerComponent.createObject(root, {
+        const viewer = viewerComponent.createObject(root.contentItem, {
             "items": items,
             "index": index,
             "message": message,
             "gallery": typeof gallery === "string" ? gallery : ""
         }) as ImageViewer;
-        viewer?.open();
+        if (viewer === null) {
+            return null;
+        }
+        // One viewer, in ONE tab (the layout): the one that was open ends when this one takes the tab. It is named
+        // first, so the old one's end does not close the new one's query.
         root.imageViewer = viewer;
         root.viewersOpened += 1;
+        viewer.following = false;
+        Qt.callLater(() => {
+            if (viewer) {
+                viewer.following = true;
+            }
+        });
+        const title = items.length > 1 ? L10n.i18nc("@title:tab", "Album") : L10n.i18nc("@title:tab", "Picture");
+        root.viewerTab.begin(viewer, title, "image-x-generic", message, items[index]?.attachment ?? 0);
         return viewer;
     }
 
@@ -1610,16 +2376,13 @@ Kirigami.ApplicationWindow {
     // the first open: neither the module nor the viewer exists before (§1.3: idle memory). On the
     // software backend the small still viewer opens instead and Quick 3D stays unloaded.
     function openModelViewer(attachment: real, name: string, save: bool, tint: bool): var {
-        if (root.modelViewer !== null && root.modelViewer.visible) {
-            root.modelViewer.close();
-        }
         const file = root.software ? "dialogs/Model3dStill.qml" : "dialogs/Model3dViewer.qml";
         const component = Qt.createComponent(Qt.resolvedUrl(file));
         if (component.status !== Component.Ready) {
             console.warn("the 3D viewer could not be loaded: " + component.errorString());
             return null;
         }
-        const viewer = component.createObject(root, {
+        const viewer = component.createObject(root.contentItem, {
             "attachment": attachment,
             "name": name,
             "saveOffered": save,
@@ -1634,9 +2397,10 @@ Kirigami.ApplicationWindow {
             }
             viewer.destroy();
         });
-        viewer.open();
         root.modelViewer = viewer;
         root.modelViewersOpened += 1;
+        // (The model's file name is the tab's title, as plain text.)
+        root.viewerTab.begin(viewer, name !== "" ? name : L10n.i18nc("@title:tab", "3D Model"), "application-x-model", 0, attachment);
         return viewer;
     }
 
@@ -1676,6 +2440,10 @@ Kirigami.ApplicationWindow {
         // (the open timeline need not hold it), and its own query of the message (the whole album: a
         // section holds six squares, a level the pages it loaded) takes over when it answers.
         function onGalleryRequested(slot: string, attachment: real, message: real): void {
+            // A square stands on the details page: its tab is the one the viewer opens after, whichever group had the focus.
+            if (App.layout.detailsGroup !== 0) {
+                App.layout.focus(App.layout.detailsGroup);
+            }
             const items = App.galleryViewerItems(slot, message);
             for (let i = 0; i < items.length; ++i) {
                 if (items[i].attachment === attachment) {
@@ -1800,10 +2568,18 @@ Kirigami.ApplicationWindow {
     // The picture look's item (tests).
     readonly property alias forwardPictureItem: forwardPicture
 
-    // S5: the one carrier of messages dragged from one chat of a split to the other (the timelines start it,
-    // the chat pages' drop areas take it). Made with the window's first split (`syncSplit` sets `dragCarrier`) and
-    // kept after it, so a drag that runs while the split ends keeps its item; a window that never splits makes none.
-    property bool dragCarrier: false
+    // The one carrier of messages dragged from one group's chat to another's (the timelines start it, the chat
+    // pages' drop areas take it). Made with the first layout of several groups and kept after it, so a drag that
+    // runs while a group closes keeps its item; a window that never has two groups makes none.
+    property bool dragCarrier: App.layout.groupCount > 1
+    Connections {
+        target: App.layout
+        function onGroupCountChanged(): void {
+            if (App.layout.groupCount > 1) {
+                root.dragCarrier = true;
+            }
+        }
+    }
     Loader {
         id: messageDragLoader
 
@@ -1816,6 +2592,21 @@ Kirigami.ApplicationWindow {
         target: TimelineActions
         property: "messageDrag"
         value: messageDragLoader.item
+    }
+
+    // The one carrier of a tab, or of a chat from the list, dragged onto a group (L5): made with the first open chat.
+    Loader {
+        id: placeDragLoader
+
+        active: App.layout.groupCount > 0
+        z: 1000
+        sourceComponent: PlaceDrag {}
+    }
+    readonly property PlaceDrag placeDragItem: placeDragLoader.item as PlaceDrag
+    Binding {
+        target: Dragging
+        property: "carrier"
+        value: placeDragLoader.item
     }
 
     // A chat could not take messages dropped on it: says so, by its name.
@@ -1842,9 +2633,21 @@ Kirigami.ApplicationWindow {
                 App.exportPicked(chosen);
                 return;
             }
+            // "Save as Markdown…" answers with the message it was opened for.
+            if (root.saveDialog.message !== 0) {
+                const message = root.saveDialog.message;
+                if (root.markdownWanted === message) {
+                    root.markdownWanted = 0;
+                }
+                App.saveMarkdown(message, chosen);
+                return;
+            }
             root.savePicked(root.saveDialog.attachments, chosen);
         }
         function onClosed(): void {
+            // A Markdown dialog that closed with no accept leaves nothing held in Rust (an accepted one
+            // already handed its answer over: `picked` comes first).
+            App.markdownAbandon();
             // Only the dialog that closed goes: another Save may have made a new one by the time
             // the call runs.
             const closed = saveDialogLoader.item;
@@ -1929,7 +2732,7 @@ Kirigami.ApplicationWindow {
             Kirigami.Action {
                 objectName: "forwardAskSend"
                 text: L10n.i18nc("@action:button", "Send Without Them")
-                icon.name: "mail-forward"
+                icon.name: Icons.forward
                 onTriggered: {
                     forwardAskDialog.answered = true;
                     App.forwardWithout(root.forwardAsked, true);
@@ -1988,6 +2791,8 @@ Kirigami.ApplicationWindow {
             root.notify(L10n.i18nc("@info:status", "Finish or cancel the export first."), "", null);
             return;
         }
+        // Another dialog replaces a Markdown one: what its ask held goes.
+        App.markdownAbandon();
         root.saveWanted = attachments;
         if (attachments.length === 1) {
             App.askSave(attachments[0]);
@@ -1996,6 +2801,52 @@ Kirigami.ApplicationWindow {
             root.saveFolderAsked = true;
             App.askSaveFolder();
         }
+    }
+
+    // The message whose "Save as Markdown…" waits for its dialog's start (0: none).
+    property real markdownWanted: 0
+
+    function startMarkdown(message: real): void {
+        // The export's save dialog stands: a second dialog would replace it without its `closed`.
+        if (root.exportSaving !== null) {
+            root.notify(L10n.i18nc("@info:status", "Finish or cancel the export first."), "", null);
+            return;
+        }
+        root.markdownWanted = message;
+        App.askMarkdown(message);
+    }
+
+    // What "Save as Markdown…" ended in, in words: the same form as a file's, the class of the reason
+    // only (never a path).
+    function markdownNoticeText(name: string, reason: string): string {
+        if (reason === "") {
+            return L10n.i18nc("@info:status, %1 the name of the saved file", "Saved “%1”", name);
+        }
+        const what = L10n.i18nc("@info:status", "Could not save the message");
+        let why = "";
+        switch (reason) {
+        case "gone":
+            why = L10n.i18nc("@info:status why a message could not be saved", "it is no longer open");
+            break;
+        case "empty":
+            why = L10n.i18nc("@info:status why a message could not be saved", "there is nothing in the selection to save");
+            break;
+        case "refused":
+            why = L10n.i18nc("@info:status why a message could not be saved", "this chat does not allow saving");
+            break;
+        case "nospace":
+            why = L10n.i18nc("@info:status why a file could not be saved", "there is no space left on the disk");
+            break;
+        case "notwritable":
+            why = L10n.i18nc("@info:status why a file could not be saved", "the folder is not writable");
+            break;
+        case "nofolder":
+            why = L10n.i18nc("@info:status why a file could not be saved", "the folder is gone");
+            break;
+        default:
+            return L10n.i18nc("@info:status, %1 what could not be saved", "%1.", what);
+        }
+        return L10n.i18nc("@info:status, %1 what could not be saved, %2 why", "%1: %2.", what, why);
     }
 
     function openSaveDialog(properties: var): void {
@@ -2060,6 +2911,19 @@ Kirigami.ApplicationWindow {
         function onSaveRequested(attachments: var): void {
             root.startSave(attachments);
         }
+        function onSaveMarkdownRequested(message: real): void {
+            root.startMarkdown(message);
+        }
+        function onSaveSelectionMarkdownRequested(chatModel: var): void {
+            // The export's save dialog stands: a second dialog would replace it without its `closed`.
+            if (root.exportSaving !== null) {
+                root.notify(L10n.i18nc("@info:status", "Finish or cancel the export first."), "", null);
+                return;
+            }
+            // The answer of the core reads the selected messages (message -1).
+            root.markdownWanted = -1;
+            chatModel.saveSelectedMarkdown();
+        }
     }
 
     Connections {
@@ -2096,6 +2960,8 @@ Kirigami.ApplicationWindow {
         }
         // Export Selected: the plan is here, the dialog opens (loaded by URL on first use).
         function onExportDialogReady(json: string): void {
+            // A Markdown dialog that stands is replaced: what its ask held goes.
+            App.markdownAbandon();
             root.openExportDialog(json);
         }
         // Export Selected: the dialog's Export… was pressed; the save dialog starts at the
@@ -2140,6 +3006,31 @@ Kirigami.ApplicationWindow {
                     "startFolder": url,
                     "attachments": root.saveWanted
                 });
+            }
+        }
+        // "Save as Markdown…": the name is here, the dialog starts at the folder and the name Rust built.
+        function onMarkdownSuggested(message: real, url: string): void {
+            if (root.markdownWanted !== message) {
+                return;
+            }
+            root.openSaveDialog({
+                "folder": false,
+                "suggested": url,
+                "message": message,
+                "heading": L10n.i18nc("@title:window", "Save as Markdown"),
+                "filters": [L10n.i18nc("@item:inlistbox file type", "Markdown") + " (*.md)"]
+            });
+        }
+        function onMarkdownFinished(saved: bool, name: string, url: string, reason: string): void {
+            // An empty, refused or failed answer ends the ask: a late suggestion opens no dialog.
+            if (!saved) {
+                root.markdownWanted = 0;
+            }
+            const text = root.markdownNoticeText(name, reason);
+            if (saved) {
+                root.notify(text, L10n.i18nc("@action:button", "Show in Folder"), () => App.showInFolder(url));
+            } else {
+                root.notify(text, "", null);
             }
         }
         function onSaveFinished(saved: int, failed: int, name: string, url: string, reason: string): void {
@@ -2602,8 +3493,8 @@ Kirigami.ApplicationWindow {
 
     // The fixture pages of the message actions: each opens a chat (`App` does that) and, for
     // `setupPages`, one of its popups or composer modes once the rows are there.
-    readonly property list<string> actionPages: ["quotes", "split", "splitnarrow", "splitpick", "menu", "react", "reactions", "edit", "reply", "delete", "timer", "placeholders", "readmore", "calls", "unavailable", "album", "albumviewer", "viewerzoom", "revisions", "timercustom", "clearchat", "mediamenu", "deleteattachment", "wafailed", "uploading", "uploadfile", "person", "group", "chatmedia", "safety", "safetychanged", "share", "timerpending", "save", "muteuntil", "chatmenu", "chatmenuoff", "groupadmin", "searchchat", "emojipicker", "emojisearch", "hoverpins", "highlight", "model3d", "model3dviewer", "select", "exportdialog", "exportdone", "forward", "forwardcard"]
-    readonly property list<string> setupPages: ["split", "splitnarrow", "splitpick", "menu", "react", "reactions", "edit", "reply", "delete", "timer", "album", "albumviewer", "viewerzoom", "revisions", "files", "originals", "timercustom", "clearchat", "mediamenu", "deleteattachment", "folder", "folderfiles", "folderzip", "expiry", "networks", "appearance", "filters", "filteredit", "waqr", "waphone", "wacode", "thqr", "themoji", "tgqr", "tgcode", "tgpassword", "wahistory", "walost", "transferwait", "transferdownload", "transferread", "transferupdate", "transferbanner", "transferfailed", "transferask", "archive", "person", "group", "chatmedia", "safety", "safetychanged", "share", "timerpending", "save", "location", "locationmany", "locationnever", "accounts", "accountsdrawer", "media", "rowmenu", "rowmenuoff", "rowmenumuted", "mutemenu", "muteuntil", "chatmenu", "chatmenuoff", "groupadmin", "searchresults", "searchchat", "searchindexing", "emojipicker", "emojisearch", "hoverpins", "highlight", "regexsearch", "model3d", "model3dviewer", "select", "exportdialog", "exportdone", "forward", "forwardcard"]
+    readonly property list<string> actionPages: ["quotes", "split", "splitnarrow", "splitpick", "tabs", "grid", "sideright", "settingstab", "persontab", "menu", "react", "reactions", "edit", "reply", "delete", "timer", "placeholders", "readmore", "calls", "unavailable", "album", "albumviewer", "viewerzoom", "viewerfull", "viewertab", "searchtab", "revisions", "timercustom", "clearchat", "mediamenu", "deleteattachment", "wafailed", "uploading", "uploadfile", "person", "group", "chatmedia", "safety", "safetychanged", "share", "timerpending", "save", "muteuntil", "chatmenu", "chatmenuoff", "groupadmin", "searchchat", "emojipicker", "emojisearch", "hoverpins", "highlight", "model3d", "model3dviewer", "select", "exportdialog", "exportdone", "forward", "forwardcard"]
+    readonly property list<string> setupPages: ["split", "splitnarrow", "splitpick", "tabs", "grid", "sideright", "settingstab", "persontab", "menu", "react", "reactions", "edit", "reply", "delete", "timer", "album", "albumviewer", "viewerzoom", "viewerfull", "viewertab", "searchtab", "revisions", "files", "originals", "timercustom", "clearchat", "mediamenu", "deleteattachment", "folder", "folderfiles", "folderzip", "expiry", "networks", "appearance", "filters", "filteredit", "waqr", "waphone", "wacode", "thqr", "themoji", "tgqr", "tgcode", "tgpassword", "wahistory", "walost", "transferwait", "transferdownload", "transferread", "transferupdate", "transferbanner", "transferfailed", "transferask", "archive", "person", "group", "chatmedia", "safety", "safetychanged", "share", "timerpending", "save", "location", "locationmany", "locationnever", "accounts", "accountsdrawer", "media", "rowmenu", "rowmenuoff", "rowmenumuted", "mutemenu", "muteuntil", "chatmenu", "chatmenuoff", "groupadmin", "searchresults", "searchchat", "searchindexing", "emojipicker", "emojisearch", "hoverpins", "highlight", "regexsearch", "model3d", "model3dviewer", "select", "exportdialog", "exportdone", "forward", "forwardcard"]
     // The fixture pages of blended chats: no chat opens, the list stands with its accounts.
     readonly property list<string> accountsPages: ["accounts", "accountsdrawer"]
     // The fixture pages of the chat list's own menus (A10d): no chat opens; `rowMenuPageReady` opens the
@@ -2849,15 +3740,9 @@ Kirigami.ApplicationWindow {
             }
         }
     }
-    // The fixture page `about`: the About page on the page stack. Created by URL, when asked.
+    // The fixture page `about`: the About page inside the Settings tab.
     function openAbout(): void {
-        const component = Qt.createComponent(Qt.resolvedUrl("settings/AboutKourierPage.qml"));
-        if (component.status !== Component.Ready) {
-            console.error("page about: " + component.errorString());
-            Qt.exit(1);
-            return;
-        }
-        pageStack.push(component.createObject(root));
+        root.ensureSettings().showAbout();
     }
     // The pages `accounts` and `accountsdrawer`: waits for the three accounts and their chats,
     // hides the second account once (the same call a click on its checkbox makes), waits for
@@ -3008,6 +3893,57 @@ Kirigami.ApplicationWindow {
         return listPage.focusHit(0);
     }
 
+    // The page `searchtab`: the `split` page's two groups (the right one focused), the word typed into the list's field as
+    // `searchresults` does (once more when the index is whole), then "Open in Tab"; done when the tab's hits are answered and
+    // its first row is current.
+    function searchTabPageReady(): bool {
+        const r = App.searchResults;
+        if (root.searchPageStage === 0) {
+            if (root.groupRowsReady(2) && listPage.rowsShown) {
+                root.searchPageStage = 1;
+            }
+            return false;
+        }
+        if (root.searchPageStage < 3) {
+            return root.searchTabTypeWord(r);
+        }
+        const panel = root.searchTab.panel;
+        if (!App.layout.searchShown || panel === null || !r.active || !r.answered || r.loading || r.count === 0 || !r.indexReady || panel.hits.count === 0) {
+            return false;
+        }
+        // (A few quiet ticks after the hits came: the rows settle before the first one is current.)
+        if (root.searchPageStage < 12) {
+            root.searchPageStage += 1;
+            return false;
+        }
+        return panel.focusHit(0);
+    }
+
+    // The typing half of `searchTabPageReady`: stage 1 types the word (after a clear), stage 2 waits for a whole answer, retypes
+    // the word once the index is whole, and opens the tab.
+    function searchTabTypeWord(r: var): bool {
+        if (root.searchPageStage === 1) {
+            if (r.active) {
+                return false;
+            }
+            listPage.searchField.text = root.searchPageWord;
+            root.searchPageStage = 2;
+            return false;
+        }
+        if (!r.active || !r.answered || r.loading || r.count === 0 || !listPage.hitsShown || !r.indexReady) {
+            return false;
+        }
+        if (!root.searchPageFresh) {
+            root.searchPageFresh = true;
+            listPage.searchField.text = "";
+            root.searchPageStage = 1;
+            return false;
+        }
+        root.searchTab.openFromSide();
+        root.searchPageStage = 3;
+        return false;
+    }
+
     // The chat page's overflow menu: the shown toolbar button that holds actions (found as
     // `handleIn` finds the drawer's button; every toolbar button has a `menuActions` list, the
     // timer's is empty), its menu in the window's scene, opened. True once it is open.
@@ -3028,7 +3964,7 @@ Kirigami.ApplicationWindow {
     }
 
     function openChatMenu(chatPage: var): bool {
-        const button = root.menuButtonIn(chatPage.globalToolBarItem);
+        const button = root.menuButtonIn(root.groupView(chatPage.groupId)?.toolbar ?? null);
         if (button === null || !button.menu) {
             return false;
         }
@@ -3063,14 +3999,577 @@ Kirigami.ApplicationWindow {
         }
         if (App.startPage === "accountsdrawer") {
             if (root.wideScreen) {
-                accountsDrawer.collapsed = false;
-                return !accountsDrawer.collapsed;
+                root.showSide("accounts");
+                return accountsView.visible;
             }
             accountsDrawer.open();
             return accountsDrawer.drawerOpen;
         }
         return true;
     }
+
+    // The start pages of pageSetup's message group (one function each keeps qmllint small).
+    function messagePageDone(conv: real, chatPage: ChatPage, view: var): bool {
+        let done = true;
+        switch (App.startPage) {
+        case "menu":
+            done = view.menuFor(App.findMessage("editable"));
+            break;
+        case "react":
+            done = view.pickerFor(App.findMessage("photo"), true);
+            break;
+        case "reactions":
+            done = view.reactionsFor(App.findMessage("reacted"));
+            break;
+        case "hoverpins":
+            done = view.toolbarFor(App.findMessage("photo"));
+            break;
+        case "split":
+        case "splitnarrow":
+            // Every group on screen shows its rows (a narrow window shows the focused one alone); the keyboard is in
+            // the second group, which stays the focused one.
+            if (root.focusedIndex() === 1 && root.pageSetupSplitTries++ < 3) {
+                root.activeChat?.composer.focusInput();
+            }
+            done = root.groupsReady(2);
+            break;
+        case "tabs":
+        case "grid":
+        case "sideright":
+            // ONE group with its three tabs / three groups, every one with its rows; the keyboard is in the focused
+            // group (the last one).
+            if (root.pageSetupSplitTries++ < 3) {
+                root.activeChat?.composer.focusInput();
+            }
+            done = root.groupsReady(App.startPage === "tabs" ? 1 : 3) && root.tabsStand(App.startPage === "tabs" ? 3 : 1) && (App.startPage !== "sideright" || !root.wideScreen || root.listIndex() === root.pageStack.depth - 1);
+            break;
+        case "splitpick":
+            // The `chat` page's chat open and the chooser of "Open to the Side" started, once the
+            // chat's rows are there (a narrow window then shows the list with the banner).
+            if (!root.pageSetupPickStarted) {
+                if (chatPage.timeline.rowList.count > 0 && !App.timeline.loading) {
+                    root.pageSetupPickStarted = true;
+                    root.startChoosing();
+                }
+                done = false;
+            } else {
+                done = root.choosingBeside && listPage.chooseBanner !== null && listPage.chooseBanner.visible && (!root.wideScreen || chatPage.timeline.rowList.count > 0);
+            }
+            break;
+        case "highlight":
+            // The four filters are saved and listed; the rows were marked in the same change
+            // that listed them (the viewmodel re-reads the timeline with it).
+            pageSetup.settled += 1;
+            done = App.filters.loaded && App.filters.count === 4 && pageSetup.settled > 6;
+            break;
+        case "emojipicker":
+        case "emojisearch":
+            // Some use and a star, so the Favorites tab has both of its parts (the lists are the
+            // fixture's own: nothing of anyone's).
+            if (App.emojiLists.recent.length === 0) {
+                for (const e of ["😀", "🎉", "🙏", "🔥", "👀", "🚀", "☕", "🌈"]) {
+                    App.emojiLists.used(e);
+                }
+                for (const e of ["🐶", "🍕", "🎸"]) {
+                    App.emojiLists.toggleFavourite(e);
+                }
+            }
+            chatPage.composer.toggleEmoji(App.startPage === "emojisearch" ? "heart" : "");
+            break;
+        case "delete":
+            done = view.deleteFor(App.findMessage("deletable"));
+            break;
+        case "edit":
+            done = App.composer.editLast(conv);
+            break;
+        case "reply":
+            done = App.composer.replyTo(conv, App.findMessage("photo"));
+            break;
+        case "timer":
+            done = App.timeline.timerOptions.length > 0;
+            if (done) {
+                chatPage.openTimerMenu();
+            }
+            break;
+        case "revisions":
+            // (Once the chat behind the dialog shows its pictures.)
+            done = view.albumsShown() && view.historyFor(App.findMessage("edited"));
+            break;
+        case "album":
+            // Every picture of the albums on screen is downloaded.
+            done = view.albumsShown();
+            break;
+        case "model3d":
+            // The albums chat, with the two models' stills derived and shown.
+            done = view.albumsShown();
+            break;
+        case "model3dviewer":
+            // The 3D viewer open on the coloured 3MF: the still fallback under the software
+            // backend (the shots), the real scene under GL (a run on the PC also saves its
+            // turned, zoomed and panned pictures: `modelScript`).
+            done = root.model3dPageReady(view);
+            break;
+        case "albumviewer":
+            // The newest album, at its second picture, once its tiles are downloaded.
+            done = view.albumFor(App.findMessage("album"), 1);
+            break;
+        case "viewerfull":
+        case "viewertab":
+            done = root.viewerPageDone();
+            break;
+        case "viewerzoom": {
+            // The media chat's photo in the viewer (with its dimensions: the zoom levels need the natural
+            // size), zoomed to 200 % around the viewport's centre; done once the zoomed decode is drawn.
+            // The photo is 640 x 480: the wide window's Fit already shows it above its natural size,
+            // so the viewer asks no zoomed decode there (`sharpAsked` stays false) and `still` is it.
+            const photo = App.findMessage("photo");
+            const shown = root.imageViewer;
+            if (photo <= 0) {
+                done = false;
+            } else if (root.viewersOpened === 0) {
+                const items = App.viewerItems(photo);
+                if (items.length > 0 && items[0].url !== "" && items[0].state === "local") {
+                    root.openAlbumViewer(items, 0, photo);
+                }
+                done = false;
+            } else if (shown === null || !shown.opened || !shown.shown || shown.fitW <= 0) {
+                done = false;
+            } else if (shown.fitted) {
+                shown.zoomLevel(200);
+                done = false;
+            } else {
+                done = shown.zoomPercent === 200 && (shown.sharpReady || !shown.sharpAsked);
+            }
+            break;
+        }
+        }
+        return done;
+    }
+
+    // The pages `viewerfull` (the split page's two groups, the picture in Full Window) and `viewertab` (the grid page's three
+    // groups, the quotes chat's photo as the viewer tab in its group): once the groups stand, the photo opens as a click
+    // does (`openAlbumViewer`: the tab after the chat's), Full Window by F11's own function; done when it is drawn.
+    function viewerPageDone(): bool {
+        const full = App.startPage === "viewerfull";
+        if (root.viewersOpened === 0) {
+            if (!root.groupRowsReady(full ? 2 : 3)) {
+                return false;
+            }
+            if (!full && root.focusedIndex() !== 1) {
+                App.layout.focus((root.workbench.groups.itemAt(1) as GroupView).groupId);
+                return false;
+            }
+            const photo = App.findMessage("photo");
+            const items = photo > 0 ? App.viewerItems(photo) : [];
+            if (items.length > 0 && items[0].url !== "" && items[0].state === "local") {
+                root.openAlbumViewer(items, 0, photo);
+            }
+            return false;
+        }
+        const shown = root.imageViewer;
+        if (shown === null || !shown.opened || !shown.shown || shown.fitW <= 0) {
+            return false;
+        }
+        if (full && !root.viewerTab.full) {
+            root.viewerTab.toggleFull();
+            return false;
+        }
+        return ++pageSetup.settled > 6;
+    }
+
+    // The start pages of pageSetup's file group (one function each keeps qmllint small).
+    function filePageDone(conv: real, chatPage: ChatPage, view: var): bool {
+        let done = true;
+        switch (App.startPage) {
+        case "files":
+        case "originals":
+            // The core has looked at the files: the list says how they will be sent.
+            done = App.composer.attachmentCount > 0 && App.composer.planned;
+            break;
+        case "folder":
+            // Counted: the question is on screen.
+            done = App.composer.folderAsking && chatPage.composer.folderDialog !== null && chatPage.composer.folderDialog.opened;
+            break;
+        case "folderfiles":
+            // "Add the files inside": the folder's files stand in the list.
+            if (!root.folderAnswered) {
+                root.folderAnswered = App.fixtureFolders("add");
+                done = false;
+            } else {
+                done = !App.composer.folderAsking && App.composer.sendableCount > 1 && App.composer.planned;
+            }
+            break;
+        case "folderzip":
+            // "Send as .zip files": one archive is written, the other is being packed.
+            if (!root.folderAnswered) {
+                root.folderAnswered = App.fixtureFolders("zip");
+                done = false;
+            } else {
+                done = !App.composer.folderAsking && App.composer.sendableCount === 2 && App.composer.planned;
+            }
+            break;
+        case "media":
+            // A photo with a caption, sent once the core has looked at it (Send waits for
+            // that); done when the message stands in the timeline, the list is empty and the
+            // newest own message has left the outbox (the server took it): a picture taken
+            // while it is queued or sending would show the clock icon and "Sending...".
+            // A send that never ends is the page's own limit (80 tries) and fails loudly.
+            if (root.mediaSentAt < 0) {
+                if (App.composer.attachmentCount > 0 && App.composer.planned) {
+                    const before = App.timeline.count;
+                    if (App.composer.send(conv, "Sent from Kourier")) {
+                        root.mediaSentAt = before;
+                    }
+                }
+                done = false;
+            } else {
+                done = App.composer.attachmentCount === 0 && App.timeline.count > root.mediaSentAt && App.timeline.newestOwnLeftTheOutbox();
+            }
+            break;
+        case "location":
+        case "locationmany":
+            // Send, once the core has looked at the files (Send waits for that): the
+            // question about the located files is on screen.
+            if (!root.locationPressed) {
+                if (App.composer.attachmentCount > 0 && App.composer.planned && chatPage.composer.canSend) {
+                    root.locationPressed = true;
+                    chatPage.composer.send();
+                }
+                done = false;
+            } else {
+                done = App.composer.locationAsking && chatPage.composer.locationDialog !== null && chatPage.composer.locationDialog.opened;
+            }
+            break;
+        case "locationnever":
+            // "Never send" set (through Settings, its one owner): the located video stays
+            // in the list with the reason that names the setting; the plain file goes.
+            // Only on the throwaway fixture profile: the setting is saved (like "compact").
+            if (App.fixture && App.settings.locationFiles !== 2) {
+                App.settings.locationFiles = 2;
+            }
+            done = App.composer.attachmentCount === 2 && App.composer.planned && App.composer.sendableCount === 1;
+            break;
+        case "timercustom":
+            done = App.timeline.timerCustomMax > 0;
+            if (done) {
+                chatPage.openCustomTimer();
+            }
+            break;
+        case "clearchat":
+            chatPage.askClear();
+            break;
+        case "mediamenu":
+            // The menu of a message with pictures, once they are downloaded.
+            done = view.albumsShown() && view.menuFor(App.findMessage("removable"));
+            break;
+        case "deleteattachment":
+            done = view.albumsShown() && view.attachmentFor(App.findMessage("removable"));
+            break;
+        }
+        return done;
+    }
+
+    // The start pages of pageSetup's forward group (one function each keeps qmllint small).
+    function forwardPageDone(conv: real, chatPage: ChatPage, view: var): bool {
+        let done = true;
+        switch (App.startPage) {
+        case "select":
+        case "exportdialog":
+        case "forward":
+            // The media chat in the selection mode: the newest picture, file, text and notice
+            // are picked (what the chat has), the bar stands in the composer's place.
+            if (!root.selectPicked) {
+                const list = view.rowList;
+                const picks = {
+                    "image": 0,
+                    "file": 0,
+                    "text": 0,
+                    "notice": 0
+                };
+                for (let i = 0; i < list.count; ++i) {
+                    const item = list.itemAtIndex(i);
+                    const message = item as MessageDelegate;
+                    const id = message?.messageId ?? (item as SystemRow)?.messageId ?? 0;
+                    if (!(id > 0)) {
+                        continue;
+                    }
+                    if (message === null) {
+                        picks.notice = picks.notice || id;
+                        continue;
+                    }
+                    for (const b of message.blocks) {
+                        if (b.type === "image" || b.type === "album") {
+                            picks.image = picks.image || id;
+                        } else if (b.type === "file") {
+                            picks.file = picks.file || id;
+                        } else if (b.type === "text") {
+                            picks.text = picks.text || id;
+                        }
+                    }
+                }
+                const ids = [picks.image, picks.file, picks.notice, picks.text].filter(id => id > 0);
+                if (ids.length >= 2 && picks.image > 0) {
+                    App.timeline.selectStart(ids[0]);
+                    for (let i = 1; i < ids.length && i < 3; ++i) {
+                        App.timeline.selectToggle(ids[i]);
+                    }
+                    root.selectPicked = true;
+                }
+                done = false;
+            } else if (App.startPage === "forward") {
+                // The forward dialog over the selection (the real plan of the core): the selection goes in, two
+                // chats are ticked, the first of the source's account and the first of another one (the Look
+                // shows for it), and the page waits for the answer to the newest ticks.
+                if (App.timeline.selecting && App.timeline.selectedCount >= 2) {
+                    if (!root.forwardShown) {
+                        root.forwardShown = true;
+                        App.forwardOpen(App.timeline.selectedIds());
+                    }
+                    const dialog = root.forwardDialog;
+                    if (dialog !== null && dialog.opened && dialog.view.title !== "" && App.forwardTargets.count >= 2 && !root.forwardTicked) {
+                        let own = 0;
+                        let other = 0;
+                        for (let i = 0; i < App.forwardTargets.count; ++i) {
+                            const id = App.forwardTargets.conversationAt(i);
+                            if (App.forwardTargets.isNative(id)) {
+                                own = own || id;
+                            } else {
+                                other = other || id;
+                            }
+                        }
+                        if (own > 0 && other > 0) {
+                            root.forwardTicked = true;
+                            dialog.toggle(own);
+                            dialog.toggle(other);
+                        }
+                    }
+                    done = dialog !== null && root.forwardTicked && !dialog.planPending && dialog.view.lookShown === true;
+                } else {
+                    done = false;
+                }
+            } else if (App.startPage === "exportdialog") {
+                // The export dialog over the selection. The media chat holds no video, no
+                // disappearing and no view-once message, so the numbers are made up
+                // (`MainWindow.exportDialog.show`, what the plan's answer calls): every kind
+                // line, the disappearing tick with its warning and the left-out lines. No plan
+                // stands, so `App.exportNumbers` answers "" and the dialog keeps these.
+                if (App.timeline.selecting && App.timeline.selectedCount >= 2) {
+                    if (!root.exportShown) {
+                        root.exportShown = true;
+                        root.openExportDialog(JSON.stringify({
+                            "messages": 12,
+                            "disappearing": 2,
+                            "viewOnce": 1,
+                            "gone": 0,
+                            "pictures": {
+                                "count": 5,
+                                "bytes": 6710886,
+                                "size": "6.4 MB"
+                            },
+                            "videos": {
+                                "count": 1,
+                                "bytes": 48234496,
+                                "size": "46 MB"
+                            },
+                            "other": {
+                                "count": 2,
+                                "bytes": 183500,
+                                "size": "179 kB"
+                            },
+                            "totalSize": "52.6 MB",
+                            "notHere": 1
+                        }));
+                    }
+                    done = root.exportDialog !== null && root.exportDialog.opened;
+                } else {
+                    done = false;
+                }
+            } else {
+                done = App.timeline.selecting && App.timeline.selectedCount >= 2;
+            }
+            break;
+        case "forwardcard":
+            // A forward staged into a chat of ANOTHER account: the first two messages of the media chat, staged into
+            // the first chat of the list whose account chip differs from the media chat's, which then opens (the
+            // card with its Look, the text area, Send on).
+            if (!root.forwardStaged) {
+                const list = view.rowList;
+                const ids = [];
+                for (let i = 0; i < list.count && ids.length < 2; ++i) {
+                    const id = (list.itemAtIndex(i) as MessageDelegate)?.messageId ?? 0;
+                    if (id > 0) {
+                        ids.push(String(id));
+                    }
+                }
+                const rows = listPage.conversations;
+                const source = App.timeline.conversationId;
+                let chip = "";
+                for (let i = 0; i < rows.count; ++i) {
+                    const row = rows.itemAtIndex(i) as ConversationDelegate;
+                    if (row !== null && row.conversationId === source) {
+                        chip = row.accountBadge;
+                    }
+                }
+                let target = 0;
+                for (let i = 0; i < rows.count && chip !== "" && target === 0; ++i) {
+                    const row = rows.itemAtIndex(i) as ConversationDelegate;
+                    if (row !== null && !row.isSelf && row.accountBadge !== "" && row.accountBadge !== chip) {
+                        target = row.conversationId;
+                    }
+                }
+                if (ids.length === 2 && target !== 0 && App.composer.stageForward(target, source, ids)) {
+                    root.forwardStaged = true;
+                    root.openConversation(target);
+                }
+                done = false;
+            } else {
+                const card = chatPage.composer.forwardCard;
+                done = App.timeline.conversationId !== 0 && card.standing && card.staged.native === false && card.lookBox.visible;
+            }
+            break;
+        case "exportdone":
+            // The notice a written archive ends with, without a real export (the words are
+            // `flow::end_of`'s for three messages, with the same contexts).
+            if (root.noticeCount === 0) {
+                root.notify(L10n.i18ncp("@info:status, %1 how many messages were exported", "Exported %1 message", "Exported %1 messages", 3), L10n.i18nc("@action:button", "Show in Folder"), () => {});
+            }
+            done = root.noticeCount > 0;
+            break;
+        case "save":
+            // The menu of an album message whose pictures are downloaded: "Save All…" beside the
+            // toolbar that stays open under it, with its Save button.
+            done = view.albumsShown() && view.menuFor(App.findMessage("removable"));
+            break;
+        }
+        return done;
+    }
+
+    // The start pages of pageSetup's panel group (one function each keeps qmllint small).
+    function panelPageDone(conv: real, chatPage: ChatPage, view: var): bool {
+        let done = true;
+        switch (App.startPage) {
+        case "person":
+            // The details panel, once the core has answered with the person's page.
+            if (!chatPage.panelOpen) {
+                chatPage.openPerson();
+                done = false;
+            } else {
+                done = chatPage.panel !== null && chatPage.panel.loaded;
+            }
+            break;
+        case "group":
+        case "groupadmin":
+            // The details panel on the group's page, once the core has answered: the group
+            // level's own flag (`App.group`), not the person's.
+            if (!chatPage.panelOpen) {
+                chatPage.openDetails();
+                done = false;
+            } else {
+                done = chatPage.panel !== null && chatPage.panel.level === "group" && chatPage.panel.loaded;
+            }
+            break;
+        case "chatmedia":
+            // The details panel at "All Media and Files": the person's page first (the level opens on
+            // top of it), then both lists of the level, once the core has answered.
+            if (!chatPage.panelOpen) {
+                chatPage.openPerson();
+                done = false;
+            } else if (chatPage.panel !== null && chatPage.panel.level === "person") {
+                if (chatPage.panel.loaded) {
+                    chatPage.panel.showMedia(App.person.account ?? 0, App.person.chat ?? 0);
+                }
+                done = false;
+            } else {
+                done = chatPage.panel !== null && chatPage.panel.level === "media" && chatPage.panel.loaded && App.mediaGrid.count > 0;
+            }
+            break;
+        case "safety":
+        case "safetychanged":
+            // The level of the person's safety number (P5a): her page first (the level opens on
+            // top of it, as "View Safety Number" does), then the backend's answer.
+            if (!chatPage.panelOpen) {
+                chatPage.openPerson();
+                done = false;
+            } else if (chatPage.panel !== null && chatPage.panel.level === "person") {
+                if (chatPage.panel.loaded && (App.person.safetyShown ?? false)) {
+                    chatPage.panel.showSafety();
+                }
+                done = false;
+            } else {
+                // (The buttons are dead for a second after the number appeared, X1: the picture waits for them.)
+                done = chatPage.panel !== null && chatPage.panel.level === "safety" && chatPage.panel.loaded && !chatPage.panel.safetyCooling;
+            }
+            break;
+        case "muteuntil":
+            // "Mute Until": the dialog the chat's menu opens, once it says it is open.
+            if (App.timeline.chatOffer.shown !== true || App.timeline.chatOffer.on !== true) {
+                done = false;
+            } else {
+                if (root.muteUntilDialog === null || !root.muteUntilDialog.opened) {
+                    root.askMuteUntil(conv);
+                }
+                done = root.muteUntilDialog !== null && root.muteUntilDialog.opened;
+            }
+            break;
+        case "chatmenu":
+            // The chat page's overflow menu, open (the toolbar button that holds `menuActions`).
+            if (App.timeline.chatOffer.shown !== true || App.timeline.chatOffer.on !== true) {
+                done = false;
+            } else {
+                done = root.openChatMenu(root.activeChat);
+            }
+            break;
+        case "chatmenuoff":
+            // The same menu after the account's sync switch was turned off through the real invokable
+            // (once; the page waits for the echo): every entry greyed, the reason wrapped under Archive.
+            if (App.timeline.chatOffer.shown !== true) {
+                done = false;
+            } else if (App.timeline.chatOffer.on !== false) {
+                if (!root.chatMenuOffAsked) {
+                    root.chatMenuOffAsked = true;
+                    App.setRoamingWrites(App.accountActions[0].account, false);
+                }
+                done = false;
+            } else {
+                done = root.openChatMenu(root.activeChat);
+            }
+            break;
+        case "timerpending":
+            // Her page with a choice made in the Disappearing Messages selector (F4): "Apply" and "Cancel" stand
+            // under the combo, nothing is sent.
+            if (!chatPage.panelOpen) {
+                chatPage.openPerson();
+                done = false;
+            } else if (chatPage.panel !== null && chatPage.panel.level === "person" && chatPage.panel.loaded) {
+                const other = (App.person.timers ?? []).find(t => t.secs > 0 && t.secs !== (App.person.timerSecs ?? 0));
+                done = other !== undefined && chatPage.panel.chooseTime(other.secs);
+            } else {
+                done = false;
+            }
+            break;
+        case "share":
+            // The share picker of the person's page (P5c), over her page, once its rows have come, with the third row
+            // chosen (SD8: the one cue of where the card goes is in the picture, also under the high-contrast looks).
+            if (!chatPage.panelOpen) {
+                chatPage.openPerson();
+                done = false;
+            } else if (chatPage.panel !== null && chatPage.panel.level === "person" && chatPage.panel.shareDialog === null) {
+                if (chatPage.panel.loaded && (App.person.shareShown ?? false)) {
+                    chatPage.panel.openShare();
+                }
+                done = false;
+            } else {
+                const picker = chatPage.panel?.shareDialog ?? null;
+                if (picker !== null && picker.opened && App.shareTargets.count > 2 && !picker.chosen) {
+                    picker.choose(2);
+                }
+                done = picker !== null && picker.opened && picker.chosen;
+            }
+            break;
+        }
+        return done;
+    }
+
     Timer {
         id: pageSetup
         property int tries: 0
@@ -3103,9 +4602,42 @@ Kirigami.ApplicationWindow {
                 }
                 return;
             }
+            // `searchtab`: the split page's two groups, the search typed into the list's field and opened in a tab.
+            if (App.startPage === "searchtab") {
+                if (root.searchTabPageReady()) {
+                    pageSetup.stop();
+                    root.pageReady = true;
+                }
+                return;
+            }
             // The pages of the message search type into the list's field: no chat opens.
             if (root.searchPages.indexOf(App.startPage) >= 0) {
                 if (root.searchPageReady()) {
+                    pageSetup.stop();
+                    root.pageReady = true;
+                }
+                return;
+            }
+            if (App.startPage === "persontab") {
+                root.personTabOpen();
+                // (As `settingstab`: one nudge of the stack when the groups stand, then a rest.)
+                if (root.personTabReady() && ++pageSetup.settled === 3) {
+                    root.nudgeLayout();
+                }
+                if (pageSetup.settled > 10) {
+                    pageSetup.stop();
+                    root.pageReady = true;
+                }
+                return;
+            }
+            if (App.startPage === "settingstab") {
+                root.ensureSettings();
+                // The software renderer (the pictures) keeps stale pixels in a group whose size changed while the layout
+                // settled (the bottom-right composer stayed blank): one nudge of the stack repaints every group, then a rest.
+                if (root.settingsTabReady() && ++pageSetup.settled === 3) {
+                    root.nudgeLayout();
+                }
+                if (pageSetup.settled > 10) {
                     pageSetup.stop();
                     root.pageReady = true;
                 }
@@ -3119,498 +4651,78 @@ Kirigami.ApplicationWindow {
                 }
                 return;
             }
-            if (App.timeline.count === 0 || App.timeline.loading) {
+            // (The details page opened from the chat stands in the chat's place: the page waits for it, not for rows.)
+            const detailsUp = App.layout.detailsShown;
+            if (!detailsUp && (App.timeline.count === 0 || App.timeline.loading)) {
                 return;
             }
-            const conv = App.timeline.conversationId;
+            const conv = detailsUp ? App.layout.detailsOrigin : App.timeline.conversationId;
             const chatPage = root.ensureChat();
             const view = chatPage.timeline;
             let done = true;
             switch (App.startPage) {
             case "menu":
-                done = view.menuFor(App.findMessage("editable"));
-                break;
             case "react":
-                done = view.pickerFor(App.findMessage("photo"), true);
-                break;
             case "reactions":
-                done = view.reactionsFor(App.findMessage("reacted"));
-                break;
             case "hoverpins":
-                done = view.toolbarFor(App.findMessage("photo"));
-                break;
             case "split":
             case "splitnarrow":
-                // Both panes show their rows (the second page is made by `syncSplit` with the split; a narrow
-                // window shows the second alone); the keyboard is in the second one, which stays the active pane.
-                if (root.sideChatPage !== null && App.activePane !== 1 && root.pageSetupSplitTries++ < 3) {
-                    root.sideChatPage.composer.focusInput();
-                }
-                done = App.activePane === 1 && App.split && App.sideTimeline.count > 0 && !App.sideTimeline.loading && root.sideChatPage !== null && root.inStack(root.sideChatPage) && root.sideChatPage.timeline.rowList.count > 0 && (!root.bothShown || chatPage.timeline.rowList.count > 0);
-                break;
             case "splitpick":
-                // The `chat` page's chat open and the chooser of "Open Chat Beside" started, once the
-                // chat's rows are there (a narrow window then shows the list with the banner).
-                if (!root.pageSetupPickStarted) {
-                    if (chatPage.timeline.rowList.count > 0 && !App.timeline.loading) {
-                        root.pageSetupPickStarted = true;
-                        root.startChoosing();
-                    }
-                    done = false;
-                } else {
-                    done = root.choosingBeside && listPage.chooseBanner !== null && listPage.chooseBanner.visible && (!root.wideScreen || chatPage.timeline.rowList.count > 0);
-                }
-                break;
+            case "tabs":
+            case "grid":
+            case "sideright":
             case "highlight":
-                // The four filters are saved and listed; the rows were marked in the same change
-                // that listed them (the viewmodel re-reads the timeline with it).
-                pageSetup.settled += 1;
-                done = App.filters.loaded && App.filters.count === 4 && pageSetup.settled > 6;
-                break;
             case "emojipicker":
             case "emojisearch":
-                // Some use and a star, so the Favorites tab has both of its parts (the lists are the
-                // fixture's own: nothing of anyone's).
-                if (App.emojiLists.recent.length === 0) {
-                    for (const e of ["😀", "🎉", "🙏", "🔥", "👀", "🚀", "☕", "🌈"]) {
-                        App.emojiLists.used(e);
-                    }
-                    for (const e of ["🐶", "🍕", "🎸"]) {
-                        App.emojiLists.toggleFavourite(e);
-                    }
-                }
-                chatPage.composer.toggleEmoji(App.startPage === "emojisearch" ? "heart" : "");
-                break;
             case "delete":
-                done = view.deleteFor(App.findMessage("deletable"));
-                break;
             case "edit":
-                done = App.composer.editLast(conv);
-                break;
             case "reply":
-                done = App.composer.replyTo(conv, App.findMessage("photo"));
-                break;
             case "timer":
-                done = App.timeline.timerOptions.length > 0;
-                if (done) {
-                    chatPage.openTimerMenu();
-                }
-                break;
             case "revisions":
-                // (Once the chat behind the dialog shows its pictures.)
-                done = view.albumsShown() && view.historyFor(App.findMessage("edited"));
-                break;
             case "album":
-                // Every picture of the albums on screen is downloaded.
-                done = view.albumsShown();
-                break;
             case "model3d":
-                // The albums chat, with the two models' stills derived and shown.
-                done = view.albumsShown();
-                break;
             case "model3dviewer":
-                // The 3D viewer open on the coloured 3MF: the still fallback under the software
-                // backend (the shots), the real scene under GL (a run on the PC also saves its
-                // turned, zoomed and panned pictures: `modelScript`).
-                done = root.model3dPageReady(view);
-                break;
             case "albumviewer":
-                // The newest album, at its second picture, once its tiles are downloaded.
-                done = view.albumFor(App.findMessage("album"), 1);
+            case "viewerzoom":
+            case "viewerfull":
+            case "viewertab":
+                done = root.messagePageDone(conv, chatPage, view);
                 break;
-            case "viewerzoom": {
-                // The media chat's photo in the viewer (with its dimensions: the zoom levels need the natural
-                // size), zoomed to 200 % around the viewport's centre; done once the zoomed decode is drawn.
-                // The photo is 640 x 480: the wide window's Fit already shows it above its natural size,
-                // so the viewer asks no zoomed decode there (`sharpAsked` stays false) and `still` is it.
-                const photo = App.findMessage("photo");
-                const shown = root.imageViewer;
-                if (photo <= 0) {
-                    done = false;
-                } else if (root.viewersOpened === 0) {
-                    const items = App.viewerItems(photo);
-                    if (items.length > 0 && items[0].url !== "" && items[0].state === "local") {
-                        root.openAlbumViewer(items, 0, photo);
-                    }
-                    done = false;
-                } else if (shown === null || !shown.opened || !shown.shown || shown.fitW <= 0) {
-                    done = false;
-                } else if (shown.fitted) {
-                    shown.zoomLevel(200);
-                    done = false;
-                } else {
-                    done = shown.zoomPercent === 200 && (shown.sharpReady || !shown.sharpAsked);
-                }
-                break;
-            }
             case "files":
             case "originals":
-                // The core has looked at the files: the list says how they will be sent.
-                done = App.composer.attachmentCount > 0 && App.composer.planned;
-                break;
             case "folder":
-                // Counted: the question is on screen.
-                done = App.composer.folderAsking && chatPage.composer.folderDialog !== null && chatPage.composer.folderDialog.opened;
-                break;
             case "folderfiles":
-                // "Add the files inside": the folder's files stand in the list.
-                if (!root.folderAnswered) {
-                    root.folderAnswered = App.fixtureFolders("add");
-                    done = false;
-                } else {
-                    done = !App.composer.folderAsking && App.composer.sendableCount > 1 && App.composer.planned;
-                }
-                break;
             case "folderzip":
-                // "Send as .zip files": one archive is written, the other is being packed.
-                if (!root.folderAnswered) {
-                    root.folderAnswered = App.fixtureFolders("zip");
-                    done = false;
-                } else {
-                    done = !App.composer.folderAsking && App.composer.sendableCount === 2 && App.composer.planned;
-                }
-                break;
             case "media":
-                // A photo with a caption, sent once the core has looked at it (Send waits for
-                // that); done when the message stands in the timeline, the list is empty and the
-                // newest own message has left the outbox (the server took it): a picture taken
-                // while it is queued or sending would show the clock icon and "Sending...".
-                // A send that never ends is the page's own limit (80 tries) and fails loudly.
-                if (root.mediaSentAt < 0) {
-                    if (App.composer.attachmentCount > 0 && App.composer.planned) {
-                        const before = App.timeline.count;
-                        if (App.composer.send(conv, "Sent from Kourier")) {
-                            root.mediaSentAt = before;
-                        }
-                    }
-                    done = false;
-                } else {
-                    done = App.composer.attachmentCount === 0 && App.timeline.count > root.mediaSentAt && App.timeline.newestOwnLeftTheOutbox();
-                }
-                break;
             case "location":
             case "locationmany":
-                // Send, once the core has looked at the files (Send waits for that): the
-                // question about the located files is on screen.
-                if (!root.locationPressed) {
-                    if (App.composer.attachmentCount > 0 && App.composer.planned && chatPage.composer.canSend) {
-                        root.locationPressed = true;
-                        chatPage.composer.send();
-                    }
-                    done = false;
-                } else {
-                    done = App.composer.locationAsking && chatPage.composer.locationDialog !== null && chatPage.composer.locationDialog.opened;
-                }
-                break;
             case "locationnever":
-                // "Never send" set (through Settings, its one owner): the located video stays
-                // in the list with the reason that names the setting; the plain file goes.
-                // Only on the throwaway fixture profile: the setting is saved (like "compact").
-                if (App.fixture && App.settings.locationFiles !== 2) {
-                    App.settings.locationFiles = 2;
-                }
-                done = App.composer.attachmentCount === 2 && App.composer.planned && App.composer.sendableCount === 1;
-                break;
             case "timercustom":
-                done = App.timeline.timerCustomMax > 0;
-                if (done) {
-                    chatPage.openCustomTimer();
-                }
-                break;
             case "clearchat":
-                chatPage.askClear();
-                break;
             case "mediamenu":
-                // The menu of a message with pictures, once they are downloaded.
-                done = view.albumsShown() && view.menuFor(App.findMessage("removable"));
-                break;
             case "deleteattachment":
-                done = view.albumsShown() && view.attachmentFor(App.findMessage("removable"));
+                done = root.filePageDone(conv, chatPage, view);
                 break;
             case "select":
             case "exportdialog":
             case "forward":
-                // The media chat in the selection mode: the newest picture, file, text and notice
-                // are picked (what the chat has), the bar stands in the composer's place.
-                if (!root.selectPicked) {
-                    const list = view.rowList;
-                    const picks = {
-                        "image": 0,
-                        "file": 0,
-                        "text": 0,
-                        "notice": 0
-                    };
-                    for (let i = 0; i < list.count; ++i) {
-                        const item = list.itemAtIndex(i);
-                        const message = item as MessageDelegate;
-                        const id = message?.messageId ?? (item as SystemRow)?.messageId ?? 0;
-                        if (!(id > 0)) {
-                            continue;
-                        }
-                        if (message === null) {
-                            picks.notice = picks.notice || id;
-                            continue;
-                        }
-                        for (const b of message.blocks) {
-                            if (b.type === "image" || b.type === "album") {
-                                picks.image = picks.image || id;
-                            } else if (b.type === "file") {
-                                picks.file = picks.file || id;
-                            } else if (b.type === "text") {
-                                picks.text = picks.text || id;
-                            }
-                        }
-                    }
-                    const ids = [picks.image, picks.file, picks.notice, picks.text].filter(id => id > 0);
-                    if (ids.length >= 2 && picks.image > 0) {
-                        App.timeline.selectStart(ids[0]);
-                        for (let i = 1; i < ids.length && i < 3; ++i) {
-                            App.timeline.selectToggle(ids[i]);
-                        }
-                        root.selectPicked = true;
-                    }
-                    done = false;
-                } else if (App.startPage === "forward") {
-                    // The forward dialog over the selection (the real plan of the core): the selection goes in, two
-                    // chats are ticked, the first of the source's account and the first of another one (the Look
-                    // shows for it), and the page waits for the answer to the newest ticks.
-                    if (App.timeline.selecting && App.timeline.selectedCount >= 2) {
-                        if (!root.forwardShown) {
-                            root.forwardShown = true;
-                            App.forwardOpen(App.timeline.selectedIds());
-                        }
-                        const dialog = root.forwardDialog;
-                        if (dialog !== null && dialog.opened && dialog.view.title !== "" && App.forwardTargets.count >= 2 && !root.forwardTicked) {
-                            let own = 0;
-                            let other = 0;
-                            for (let i = 0; i < App.forwardTargets.count; ++i) {
-                                const id = App.forwardTargets.conversationAt(i);
-                                if (App.forwardTargets.isNative(id)) {
-                                    own = own || id;
-                                } else {
-                                    other = other || id;
-                                }
-                            }
-                            if (own > 0 && other > 0) {
-                                root.forwardTicked = true;
-                                dialog.toggle(own);
-                                dialog.toggle(other);
-                            }
-                        }
-                        done = dialog !== null && root.forwardTicked && !dialog.planPending && dialog.view.lookShown === true;
-                    } else {
-                        done = false;
-                    }
-                } else if (App.startPage === "exportdialog") {
-                    // The export dialog over the selection. The media chat holds no video, no
-                    // disappearing and no view-once message, so the numbers are made up
-                    // (`MainWindow.exportDialog.show`, what the plan's answer calls): every kind
-                    // line, the disappearing tick with its warning and the left-out lines. No plan
-                    // stands, so `App.exportNumbers` answers "" and the dialog keeps these.
-                    if (App.timeline.selecting && App.timeline.selectedCount >= 2) {
-                        if (!root.exportShown) {
-                            root.exportShown = true;
-                            root.openExportDialog(JSON.stringify({
-                                "messages": 12,
-                                "disappearing": 2,
-                                "viewOnce": 1,
-                                "gone": 0,
-                                "pictures": {
-                                    "count": 5,
-                                    "bytes": 6710886,
-                                    "size": "6.4 MB"
-                                },
-                                "videos": {
-                                    "count": 1,
-                                    "bytes": 48234496,
-                                    "size": "46 MB"
-                                },
-                                "other": {
-                                    "count": 2,
-                                    "bytes": 183500,
-                                    "size": "179 kB"
-                                },
-                                "totalSize": "52.6 MB",
-                                "notHere": 1
-                            }));
-                        }
-                        done = root.exportDialog !== null && root.exportDialog.opened;
-                    } else {
-                        done = false;
-                    }
-                } else {
-                    done = App.timeline.selecting && App.timeline.selectedCount >= 2;
-                }
-                break;
             case "forwardcard":
-                // A forward staged into a chat of ANOTHER account: the first two messages of the media chat, staged into
-                // the first chat of the list whose account chip differs from the media chat's, which then opens (the
-                // card with its Look, the text area, Send on).
-                if (!root.forwardStaged) {
-                    const list = view.rowList;
-                    const ids = [];
-                    for (let i = 0; i < list.count && ids.length < 2; ++i) {
-                        const id = (list.itemAtIndex(i) as MessageDelegate)?.messageId ?? 0;
-                        if (id > 0) {
-                            ids.push(String(id));
-                        }
-                    }
-                    const rows = listPage.conversations;
-                    const source = App.timeline.conversationId;
-                    let chip = "";
-                    for (let i = 0; i < rows.count; ++i) {
-                        const row = rows.itemAtIndex(i) as ConversationDelegate;
-                        if (row !== null && row.conversationId === source) {
-                            chip = row.accountBadge;
-                        }
-                    }
-                    let target = 0;
-                    for (let i = 0; i < rows.count && chip !== "" && target === 0; ++i) {
-                        const row = rows.itemAtIndex(i) as ConversationDelegate;
-                        if (row !== null && !row.isSelf && row.accountBadge !== "" && row.accountBadge !== chip) {
-                            target = row.conversationId;
-                        }
-                    }
-                    if (ids.length === 2 && target !== 0 && App.composer.stageForward(target, source, ids)) {
-                        root.forwardStaged = true;
-                        root.openConversation(target);
-                    }
-                    done = false;
-                } else {
-                    const card = chatPage.composer.forwardCard;
-                    done = App.timeline.conversationId !== 0 && card.standing && card.staged.native === false && card.lookBox.visible;
-                }
-                break;
             case "exportdone":
-                // The notice a written archive ends with, without a real export (the words are
-                // `flow::end_of`'s for three messages, with the same contexts).
-                if (root.noticeCount === 0) {
-                    root.notify(L10n.i18ncp("@info:status, %1 how many messages were exported", "Exported %1 message", "Exported %1 messages", 3), L10n.i18nc("@action:button", "Show in Folder"), () => {});
-                }
-                done = root.noticeCount > 0;
-                break;
             case "save":
-                // The menu of an album message whose pictures are downloaded: "Save All…" beside the
-                // toolbar that stays open under it, with its Save button.
-                done = view.albumsShown() && view.menuFor(App.findMessage("removable"));
+                done = root.forwardPageDone(conv, chatPage, view);
                 break;
             case "person":
-                // The details panel, once the core has answered with the person's page.
-                if (!chatPage.panelOpen) {
-                    chatPage.openPerson();
-                    done = false;
-                } else {
-                    done = chatPage.panel !== null && chatPage.panel.loaded;
-                }
-                break;
             case "group":
             case "groupadmin":
-                // The details panel on the group's page, once the core has answered: the group
-                // level's own flag (`App.group`), not the person's.
-                if (!chatPage.panelOpen) {
-                    chatPage.openDetails();
-                    done = false;
-                } else {
-                    done = chatPage.panel !== null && chatPage.panel.level === "group" && chatPage.panel.loaded;
-                }
-                break;
             case "chatmedia":
-                // The details panel at "All Media and Files": the person's page first (the level opens on
-                // top of it), then both lists of the level, once the core has answered.
-                if (!chatPage.panelOpen) {
-                    chatPage.openPerson();
-                    done = false;
-                } else if (chatPage.panel !== null && chatPage.panel.level === "person") {
-                    if (chatPage.panel.loaded) {
-                        chatPage.panel.showMedia(App.person.account ?? 0, App.person.chat ?? 0);
-                    }
-                    done = false;
-                } else {
-                    done = chatPage.panel !== null && chatPage.panel.level === "media" && chatPage.panel.loaded && App.mediaGrid.count > 0;
-                }
-                break;
             case "safety":
             case "safetychanged":
-                // The level of the person's safety number (P5a): her page first (the level opens on
-                // top of it, as "View Safety Number" does), then the backend's answer.
-                if (!chatPage.panelOpen) {
-                    chatPage.openPerson();
-                    done = false;
-                } else if (chatPage.panel !== null && chatPage.panel.level === "person") {
-                    if (chatPage.panel.loaded && (App.person.safetyShown ?? false)) {
-                        chatPage.panel.showSafety();
-                    }
-                    done = false;
-                } else {
-                    // (The buttons are dead for a second after the number appeared, X1: the picture waits for them.)
-                    done = chatPage.panel !== null && chatPage.panel.level === "safety" && chatPage.panel.loaded && !chatPage.panel.safetyCooling;
-                }
-                break;
             case "muteuntil":
-                // "Mute Until": the dialog the chat's menu opens, once it says it is open.
-                if (App.timeline.chatOffer.shown !== true || App.timeline.chatOffer.on !== true) {
-                    done = false;
-                } else {
-                    if (root.muteUntilDialog === null || !root.muteUntilDialog.opened) {
-                        root.askMuteUntil(conv);
-                    }
-                    done = root.muteUntilDialog !== null && root.muteUntilDialog.opened;
-                }
-                break;
             case "chatmenu":
-                // The chat page's overflow menu, open (the toolbar button that holds `menuActions`).
-                if (App.timeline.chatOffer.shown !== true || App.timeline.chatOffer.on !== true) {
-                    done = false;
-                } else {
-                    done = root.openChatMenu(root.activeChat);
-                }
-                break;
             case "chatmenuoff":
-                // The same menu after the account's sync switch was turned off through the real invokable
-                // (once; the page waits for the echo): every entry greyed, the reason wrapped under Archive.
-                if (App.timeline.chatOffer.shown !== true) {
-                    done = false;
-                } else if (App.timeline.chatOffer.on !== false) {
-                    if (!root.chatMenuOffAsked) {
-                        root.chatMenuOffAsked = true;
-                        App.setRoamingWrites(App.accountActions[0].account, false);
-                    }
-                    done = false;
-                } else {
-                    done = root.openChatMenu(root.activeChat);
-                }
-                break;
             case "timerpending":
-                // Her page with a choice made in the Disappearing Messages selector (F4): "Apply" and "Cancel" stand
-                // under the combo, nothing is sent.
-                if (!chatPage.panelOpen) {
-                    chatPage.openPerson();
-                    done = false;
-                } else if (chatPage.panel !== null && chatPage.panel.level === "person" && chatPage.panel.loaded) {
-                    const other = (App.person.timers ?? []).find(t => t.secs > 0 && t.secs !== (App.person.timerSecs ?? 0));
-                    done = other !== undefined && chatPage.panel.chooseTime(other.secs);
-                } else {
-                    done = false;
-                }
-                break;
             case "share":
-                // The share picker of the person's page (P5c), over her page, once its rows have come, with the third row
-                // chosen (SD8: the one cue of where the card goes is in the picture, also under the high-contrast looks).
-                if (!chatPage.panelOpen) {
-                    chatPage.openPerson();
-                    done = false;
-                } else if (chatPage.panel !== null && chatPage.panel.level === "person" && chatPage.panel.shareDialog === null) {
-                    if (chatPage.panel.loaded && (App.person.shareShown ?? false)) {
-                        chatPage.panel.openShare();
-                    }
-                    done = false;
-                } else {
-                    const picker = chatPage.panel?.shareDialog ?? null;
-                    if (picker !== null && picker.opened && App.shareTargets.count > 2 && !picker.chosen) {
-                        picker.choose(2);
-                    }
-                    done = picker !== null && picker.opened && picker.chosen;
-                }
+                done = root.panelPageDone(conv, chatPage, view);
                 break;
             }
             if (done) {
@@ -3912,7 +5024,10 @@ Kirigami.ApplicationWindow {
             if (loading !== "") {
                 holds.push(loading);
             }
-            const downloading = App.timeline.downloadingAttachments() + (App.split ? App.sideTimeline.downloadingAttachments() : 0);
+            let downloading = 0;
+            for (let slot = 0; slot < 8; ++slot) {
+                downloading += App.paneTimeline(slot)?.downloadingAttachments() ?? 0;
+            }
             if (downloading > 0) {
                 holds.push("downloading " + downloading);
             }

@@ -194,7 +194,7 @@ QQC2.Menu {
     Entry {
         objectName: "menuSave"
         visible: root.canSave
-        icon.name: "document-save-as"
+        icon.name: Icons.save
         text: root.saveIds.length > 1 ? L10n.i18nc("@action:inmenu", "Save All…") : L10n.i18nc("@action:inmenu", "Save As…")
         onTriggered: MediaActions.save(root.saveIds)
     }
@@ -248,7 +248,7 @@ QQC2.Menu {
     }
     Entry {
         visible: root.offers.reply === true
-        icon.name: "mail-reply-sender"
+        icon.name: Icons.reply
         text: L10n.i18nc("@action:inmenu", "Reply")
         onTriggered: root.composerModel.replyTo(root.chatModel.conversationId, root.row.messageId)
     }
@@ -261,7 +261,7 @@ QQC2.Menu {
     Entry {
         objectName: "menuForward"
         visible: root.offers.forward === true
-        icon.name: "mail-forward"
+        icon.name: Icons.forward
         text: L10n.i18nc("@action:inmenu", "Forward…")
         onTriggered: App.forwardOpen([root.row.messageId])
     }
@@ -272,6 +272,33 @@ QQC2.Menu {
         icon.name: "edit-copy"
         text: L10n.i18nc("@action:inmenu", "Copy Text")
         onTriggered: App.copyText(root.row.copyText)
+    }
+    // "Save as Markdown…": right under "Copy Text" (both act on the text). The core's flag for this
+    // message decides whether it is here; the chat's verdict is Export Selected's: in a chat that
+    // refuses an export the entry is shown OFF with the same reason (a guard over it tells it, as the
+    // selection bar's button does) and Down + Return cannot reach it.
+    Entry {
+        id: markdownEntry
+
+        objectName: "menuSaveMarkdown"
+        readonly property bool refused: root.chatModel.exportOff !== ""
+        visible: root.offers.saveMarkdown === true
+        enabled: markdownEntry.visible && !markdownEntry.refused
+        icon.name: Icons.save
+        text: L10n.i18nc("@action:inmenu", "Save as Markdown…")
+        Accessible.description: markdownEntry.refused ? Style.plain(root.chatModel.exportOff) : ""
+        onTriggered: MediaActions.saveMarkdown(root.row.messageId)
+
+        MouseArea {
+            objectName: "menuSaveMarkdownGuard"
+            anchors.fill: parent
+            enabled: markdownEntry.visible && markdownEntry.refused
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            QQC2.ToolTip.visible: enabled && containsMouse
+            QQC2.ToolTip.text: Style.plain(root.chatModel.exportOff)
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
     }
     // One entry for each link of the text. No network has a link to one message: these are the
     // links the message holds.
@@ -316,7 +343,7 @@ QQC2.Menu {
     Entry {
         objectName: "menuSelect"
         visible: root.hasSelect
-        icon.name: root.row !== null && root.row.selected === true ? "edit-select-none" : "edit-select"
+        icon.name: root.row !== null && root.row.selected === true ? Icons.deselect : Icons.select
         text: root.row !== null && root.row.selected === true ? L10n.i18nc("@action:inmenu", "Deselect") : L10n.i18nc("@action:inmenu", "Select")
         onTriggered: TimelineActions.select(root.row.messageId)
     }

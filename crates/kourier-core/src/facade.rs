@@ -170,10 +170,12 @@ pub enum UiCommand {
         focused: bool,
         /// The open conversation.
         visible: Option<ConversationId>,
-        /// A second conversation shown beside the open one (split view). It counts for the
-        /// notification rule only (a focused window does not announce it), never for the
-        /// networks' presence.
-        beside: Option<ConversationId>,
+        /// Every other conversation on screen besides `visible` (panes of the workbench: the
+        /// shown slots' chats, and the focused group's chat while a group without a chat has
+        /// the focus). Sorted, no duplicates, never `visible`. It counts for the notification
+        /// rule only (a focused window does not announce them), never for the networks'
+        /// presence.
+        shown: Vec<ConversationId>,
     },
     /// The user read the conversation up to its newest message (durable read sync and read
     /// receipts, §4.8). Every unread row is read, imported ones too, and our other devices
@@ -1288,6 +1290,11 @@ pub struct FilesPreview {
     /// statement). `false` for a refused or unreadable file. The composer asks before it sends
     /// a file marked here (LOC).
     pub location: Vec<bool>,
+    /// By position: a video in a container whose metadata Kourier does not read (Matroska, WebM:
+    /// `video/x-matroska`, `video/webm`, from what the file holds), so it may still hold its location
+    /// and device data though nothing was found (M1 Q2 a). The composer's row says so when no found
+    /// location speaks first. `false` for a refused file.
+    pub unread_metadata: Vec<bool>,
 }
 
 /// Whether a file would leave this PC with where it was taken (LOC). The one decision of the
@@ -1300,9 +1307,11 @@ pub struct FilesPreview {
 ///   which may come from the name: a TIFF named `x.jpg`, critic F10) is one the network
 ///   states it cleans (`NetworkDescriptor::cleaned_pictures`), within its size bound:
 ///   `false`.
-/// - M1 extends THIS function with its own clause (an ISO-BMFF video M1 cleans at import ->
-///   `false`), so that plan time and import time keep one answer; a clean that failed is
-///   remembered by the core, which then asks as if `cleaned` were `None` (critic F13).
+/// - A video the core cleans at import (`movie_cleans`: `kourier_media::plan_movie_clean` can
+///   clean it; M1): `false`, whatever the network states and whether or not the user agreed;
+///   the import cleans it anyway. Plan time and import time keep one answer through this
+///   clause; a clean that failed is remembered by the core, which then asks as if `cleaned`
+///   were `None` and `movie_cleans` false (critic F13).
 /// - Otherwise, and when the network states nothing (`cleaned` `None`): `true`.
 pub fn leaves_with_location(
     look: &Look,
@@ -1310,12 +1319,16 @@ pub fn leaves_with_location(
     as_file: bool,
     size: u64,
     cleaned: Option<&model::CleanedPictures>,
+    movie_cleans: bool,
 ) -> bool {
     let Look::Found(evidence) = look else {
         return false;
     };
     if as_file {
         return true;
+    }
+    if movie_cleans {
+        return false;
     }
     let Some(cleaned) = cleaned else {
         return true;
@@ -2989,6 +3002,14 @@ pub struct MessageActions {
     /// is one; a logged-out or paused account's files are the user's own and may be saved. One
     /// function ([`crate::actions::save_attachments`]) answers the flag and the command.
     pub save_attachments: Vec<AttachmentId>,
+    /// "Save as Markdown…" is offered for this message ([`crate::actions::save_markdown`], the one
+    /// rule for the flag and for the check when the dialog is accepted): a text, or a media
+    /// message with a caption, that is not deleted, not view-once and not the cut start of a long
+    /// text; a sticker's caption does not count. It implies `copy`. It says what the MESSAGE
+    /// allows: whether the chat may be saved at all is [`ConversationDetail::export`]'s verdict
+    /// ([`crate::actions::may_export_chat`], the rule of Export Selected), which the UI combines
+    /// with this flag.
+    pub save_markdown: bool,
     /// [`UiCommand::RetryMessage`] is accepted: the message's own send row is in the outbox
     /// and not in flight, the network did not refuse it as a reach-out (WhatsApp's 463,
     /// [`kourier_model::FailReason::ReachOutRefused`]: a second try is one more reach-out) and

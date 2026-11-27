@@ -74,6 +74,7 @@ mod roaming_clear;
 mod robustness;
 mod safety_number;
 mod save;
+mod save_markdown;
 mod scale;
 mod schema_16;
 mod schema_17;

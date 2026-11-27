@@ -38,6 +38,12 @@ int attachmentPictures(QObject* window);
 // saving fails. `--screenshot` runs: two equal frames in a row are the picture that is final.
 int grabIfStable(QObject* window, const QString& path);
 
+// Marks `object` as owned by C++ for the QML engine: a QObject that a Q_INVOKABLE or a property
+// hands to QML without a parent gets JavaScriptOwnership, and the collector would delete it
+// while Rust still owns it (a double free). Called on every model and controller the pool and
+// `App.layout` hand out.
+void keepOwnership(QObject* object);
+
 // The plain text QTextDocument makes of `html`: what a read-only TextEdit displays, with line
 // separators as '\n' and non-breaking spaces as ' '.
 QString richTextPlain(const QString& html);

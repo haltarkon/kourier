@@ -161,8 +161,11 @@ Item {
 
     // Qt would color links from the application palette, which need not match the bubble.
     function recolor(): void {
-        // Recoloring edits the document, which emits textChanged again: guard against that.
-        if (root.recoloring) {
+        // Recoloring edits the document, which emits textChanged again: guard against that. A block that is being
+        // destroyed (a row that went, the engine at the end of a run) can still run a call queued with `Qt.callLater`,
+        // and its functions are gone by then: `tabs_win_ui` `row-keys` failed so once under load ("Property
+        // 'paintMarks' ... is not a function").
+        if (root.recoloring || typeof root.paintMarks !== "function") {
             return;
         }
         root.recoloring = true;

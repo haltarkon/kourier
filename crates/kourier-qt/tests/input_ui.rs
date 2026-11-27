@@ -44,6 +44,8 @@ Window {
     property real jumpedTo: 0
     property real quoted: 0
     property real chipAt: -1
+    // Where the picker's quick reaction stood at the tick before (x,y,width x height).
+    property string thumbAt: ""
     property real awayBy: 0
     // Where the view was when it was last seen to move, and for how many ticks it has not.
     property real restY: 0
@@ -420,9 +422,22 @@ Window {
                 // has finished opening.)
                 if (!view.pickerPopup || !view.pickerPopup.opened) return later("the picker has finished opening");
                 if (TimelineActions.activeMessage !== test.target) return fail("the picker is about the message under the pointer");
-                // One of the quick reactions.
-                const thumb = test.find(test.contentItem, c => c.text === "👍" && c.visible && c.checked !== undefined && c.width > 0);
+                // One of the quick reactions, looked for INSIDE the picker: a search of the whole
+                // window met the row's own hover pin 👍 first (the window's content comes before
+                // the popup overlay), and its click was a press outside the picker, which closed
+                // it; under load the toolbar went with it before the release and nothing was
+                // picked. The button is clicked once it stands where it stood, as wide as it was,
+                // at the tick before (the quick row lays out while the picker settles).
+                // (STRIKE 1, 2026-11-20, `ci --quick` at load 20: "never happened: our reaction
+                // shows", three loaded runs; it passed at load 6.)
+                const thumb = test.find(view.pickerPopup.contentItem, c => c.text === "👍" && c.objectName !== "hoverPin" && c.visible && c.checked !== undefined && c.width > 0);
                 if (!thumb) return later("the quick reactions show");
+                const p = thumb.mapToItem(null, 0, 0);
+                const at = p.x + "," + p.y + "," + thumb.width + "x" + thumb.height;
+                if (at !== test.thumbAt) {
+                    test.thumbAt = at;
+                    return later("the quick reaction rests");
+                }
                 test.click(thumb, thumb.width / 2, thumb.height / 2, Qt.LeftButton);
                 return next("chip");
             }

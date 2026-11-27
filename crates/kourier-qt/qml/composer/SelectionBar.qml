@@ -7,9 +7,10 @@ import app.kourier
 // The bar of the selection mode, in the composer's place while messages are being picked (the
 // composer holds it: its page footer keeps its frame-exact height rules, and the text area, the
 // draft and the typing state stay alive under it): how many messages are selected, "Copy as
-// Text" (off at none, with the reason), "Export Selected…" (off at none, in a chat that may not
-// be exported and while an export runs, with the reason) and "Cancel". The bar always keeps its
-// counter and its three buttons (icons only when the row is too narrow for their words): the
+// Text" (off at none, with the reason), "Save as Markdown…" (off at none and in a chat that may not be
+// exported, with the reason; an export that stands is the window's guard, not the button's), "Export
+// Selected…" (off at none, in a chat that may not be exported and while an export runs, with the reason)
+// and "Cancel". The bar always keeps its counter and its five buttons (icons only when the row is too narrow for their words): the
 // progress of a running export and the Cancel that stops it are the window's own strip
 // (`ExportStrip.qml`, the footer), not the bar's. Cancel and Escape here always end the
 // selection mode, never an export.
@@ -21,6 +22,7 @@ RowLayout {
     // The bar's own tab stops, for the keyboard (tests).
     readonly property alias copyButton: copy
     readonly property alias exportButton: exportSelected
+    readonly property alias markdownButton: markdownSelected
     readonly property alias forwardButton: forwardSelected
     readonly property alias cancelButton: cancel
 
@@ -28,7 +30,7 @@ RowLayout {
     Accessible.role: Accessible.Grouping
     Accessible.name: L10n.i18nc("@info accessible", "Selected messages")
 
-    // A row too narrow for the counter and the three buttons' words (a narrow window) shows the
+    // A row too narrow for the counter and the five buttons' words (a narrow window) shows the
     // buttons as icons, each with its text as a tooltip, so the counter keeps its words. The width
     // the words need is measured from the texts, never from the buttons' implicit widths: those
     // change with `display`, and the switch would feed itself.
@@ -36,9 +38,9 @@ RowLayout {
         id: words
 
         font: copy.font
-        text: counter.text + copy.text + forwardSelected.text + exportSelected.text + cancel.text
+        text: counter.text + copy.text + forwardSelected.text + markdownSelected.text + exportSelected.text + cancel.text
     }
-    readonly property bool compact: root.width < words.advanceWidth + 4 * (Kirigami.Units.iconSizes.small + 4 * Kirigami.Units.largeSpacing) + 4 * root.spacing
+    readonly property bool compact: root.width < words.advanceWidth + 5 * (Kirigami.Units.iconSizes.small + 4 * Kirigami.Units.largeSpacing) + 5 * root.spacing
 
     QQC2.Label {
         id: counter
@@ -102,7 +104,7 @@ RowLayout {
 
             objectName: "selectionForward"
             anchors.fill: parent
-            icon.name: "mail-forward"
+            icon.name: Icons.forward
             text: L10n.i18nc("@action:button", "Forward…")
             display: root.compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
             QQC2.ToolTip.visible: root.compact && forwardSelected.hovered
@@ -126,6 +128,48 @@ RowLayout {
             acceptedButtons: Qt.NoButton
             QQC2.ToolTip.visible: forwardGuard.tipShown
             QQC2.ToolTip.text: forwardSelected.toolTipText
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    // Save as Markdown…: the selected messages as one file. The same guard as Export Selected…: off at
+    // none, in a chat that may not be exported (the same reason) and while an export runs.
+    Item {
+        implicitWidth: markdownSelected.implicitWidth
+        implicitHeight: markdownSelected.implicitHeight
+
+        QQC2.Button {
+            id: markdownSelected
+
+            objectName: "selectionMarkdown"
+            anchors.fill: parent
+            icon.name: Icons.save
+            text: L10n.i18nc("@action:button", "Save as Markdown…")
+            display: root.compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
+            QQC2.ToolTip.visible: root.compact && markdownSelected.hovered
+            QQC2.ToolTip.text: markdownSelected.text
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            enabled: root.count > 0 && root.chatModel.exportOff === ""
+            Accessible.name: markdownSelected.text
+            Accessible.description: markdownSelected.enabled ? "" : markdownSelected.toolTipText
+            // Why it is off: nothing selected, or the chat's refusal (text from the view model, shown
+            // through the guard's plain-text tooltip).
+            readonly property string toolTipText: root.count <= 0 ? L10n.i18nc("@info:tooltip", "Select at least one message to save.") : Style.plain(root.chatModel.exportOff)
+            // The window guards (an export's save dialog stands) and asks this model for the file.
+            onClicked: MediaActions.saveSelectionMarkdown(root.chatModel)
+            Keys.onEscapePressed: root.chatModel.selectClear()
+        }
+        MouseArea {
+            id: markdownGuard
+
+            objectName: "selectionMarkdownGuard"
+            readonly property bool tipShown: markdownGuard.enabled && markdownGuard.containsMouse
+            anchors.fill: parent
+            enabled: !markdownSelected.enabled
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            QQC2.ToolTip.visible: markdownGuard.tipShown
+            QQC2.ToolTip.text: markdownSelected.toolTipText
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
     }

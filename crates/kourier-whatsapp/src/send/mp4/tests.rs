@@ -174,6 +174,26 @@ fn an_audio_only_mp4_and_a_hevc_video_say_so() {
     assert_eq!(codec, Some(*b"hvc1"));
 }
 
+/// M1: a container that ends in 1 to 7 ZERO bytes (QuickTime's terminator, and what the movie cleaner leaves of a
+/// tail it zeroed) still reads; a tail with any other byte is a cut box and does not. Mutant: the zero check removed.
+#[test]
+fn a_zero_tail_ends_a_container_and_any_other_short_tail_does_not() {
+    for (tail, reads) in [
+        (&[0u8; 3][..], true),
+        (&[0u8; 7][..], true),
+        (&[0, 0, 1][..], false),
+    ] {
+        let mut inner = mvhd_v0(1000, 5000);
+        inner.extend_from_slice(tail);
+        let file = cat(&[ftyp(), bx(b"moov", &inner)]);
+        assert_eq!(
+            walked(&file).and_then(|f| f.seconds),
+            reads.then_some(5),
+            "{tail:?}"
+        );
+    }
+}
+
 #[test]
 fn odd_files_have_no_metadata_and_never_panic() {
     // No moov at all.

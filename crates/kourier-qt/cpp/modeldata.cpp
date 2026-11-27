@@ -2,6 +2,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
+#include <QtCore/QThread>
 #include <QtCore/QVariant>
 
 #include <algorithm>
@@ -88,6 +89,14 @@ void deliverModel(int64_t attachment, std::unique_ptr<ModelBuffers> buffers)
 
 void failModel(int64_t attachment)
 {
+    // The app calls it on the Qt thread; from any other thread (a test's feeder) the call runs on
+    // the Qt thread's next turn, as `deliverModel` does: the registry is the Qt thread's alone.
+    QCoreApplication* app = QCoreApplication::instance();
+    if (app != nullptr && QThread::currentThread() != app->thread()) {
+        QMetaObject::invokeMethod(
+            app, [attachment]() { failModel(attachment); }, Qt::QueuedConnection);
+        return;
+    }
     for (ModelData* d : registry()) {
         if (d->waiting() && (attachment == 0 || d->attachment() == attachment)) {
             d->fail();

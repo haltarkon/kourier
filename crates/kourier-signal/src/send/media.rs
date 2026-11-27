@@ -11,7 +11,8 @@
 //!   which protects the sender's privacy, at [`PICTURE_LEVEL`], the best quality an official
 //!   client sends; GIFs go out unchanged; an image that does not decode keeps its bytes with
 //!   metadata stripped where possible), encrypted and uploaded ([`crate::upload`]);
-//! - images and videos lose their file names (Desktop strips them), voice notes carry their
+//! - images and videos of the album's formats (`features::ALBUM_TYPES`) lose their file names (Desktop
+//!   strips them), the others (MOV, MKV, WebM, 3GP, HEIC) keep theirs; voice notes carry their
 //!   flag, audio its duration and waveform. The GIF flag marks a looping *video* (the clients
 //!   play such an attachment in their video player, `SD/ts/util/Attachment.std.ts` `isGIF`), so
 //!   only a clip gets it; a GIF file is sent as the `image/gif` it is, like the official
@@ -217,6 +218,125 @@ pub(crate) fn split_long(text: &Text) -> (String, bool) {
         trimmed
     };
     (trimmed.to_owned(), true)
+}
+
+/// Whether a picture or video of this MIME type goes with its own file name (user decision T2, "Their own name"): the
+/// formats outside [`crate::features::ALBUM_TYPES`] do (MOV, MKV, WebM, 3GP, HEIC and the like travel alone), an MP4
+/// and a JPEG, PNG, GIF, WebP or BMP do not, as in Desktop. Case-insensitive, as the album rule is.
+pub(crate) fn keeps_own_name(mime: &str) -> bool {
+    !crate::features::ALBUM_TYPES
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(mime))
+}
+
+/// The own name of a picture or video ([`keeps_own_name`]) without the recording time a camera writes
+/// into it (review R-M1 LOW-4, his answer "Drop the date/time": T5 removes that time from the boxes,
+/// so the name does not carry it either). Every run of a date (`20990101`, `2099-01-01`) goes, with
+/// its time when one follows (`_120000`, `_120000123`, `20990101120000`, ` 12-00-00`, ` at 12.00.00`),
+/// and one separator beside it: `VID_20990101_120000.3gp` leaves as `VID.3gp`,
+/// `DJI_20990101120000_0001_D.MOV` as `DJI_0001_D.MOV`. A date is a real one (years 1970 to 2199), so
+/// `room 101`, `take_000123` and `20991301` stay. `None` when nothing but separators is left
+/// (`20990101_120000.mov`): the file then goes without a name, as an MP4 does.
+pub(crate) fn without_recording_time(name: &str) -> Option<String> {
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let b = stem.as_bytes();
+    let mut out = String::with_capacity(stem.len());
+    let (mut copied, mut at, mut removed) = (0, 0, false);
+    while at < b.len() {
+        let starts = b[at].is_ascii_digit() && (at == 0 || !b[at - 1].is_ascii_digit());
+        let Some(end) = starts.then(|| date_time_at(b, at)).flatten() else {
+            at += 1;
+            continue;
+        };
+        // The run and one separator: the one before it, else the one after it.
+        let (mut keep_to, mut next) = (at, end);
+        if keep_to > copied && is_name_separator(b[keep_to - 1]) {
+            keep_to -= 1;
+        } else if next < b.len() && is_name_separator(b[next]) {
+            next += 1;
+        }
+        out.push_str(&stem[copied..keep_to]);
+        (copied, at, removed) = (next, next, true);
+    }
+    if !removed {
+        return Some(name.to_owned());
+    }
+    out.push_str(&stem[copied..]);
+    let kept = out.trim_matches(|c: char| u8::try_from(c).is_ok_and(is_name_separator));
+    (!kept.is_empty()).then(|| format!("{kept}{ext}"))
+}
+
+/// A separator between the words of a camera's file name.
+fn is_name_separator(c: u8) -> bool {
+    matches!(c, b'_' | b'-' | b' ' | b'.')
+}
+
+/// The end of the date (and its time) whose first digit is `b[at]` (a digit run starts there), or
+/// `None` when no date starts there ([`without_recording_time`]).
+fn date_time_at(b: &[u8], at: usize) -> Option<usize> {
+    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let num = |from: usize, len: usize| {
+        b[from..from + len]
+            .iter()
+            .fold(0u32, |n, c| n * 10 + u32::from(c - b'0'))
+    };
+    let date = |y: usize, m: usize, d: usize| {
+        (1970..=2199).contains(&num(y, 4))
+            && (1..=12).contains(&num(m, 2))
+            && (1..=31).contains(&num(d, 2))
+    };
+    let time = |h: usize, m: usize, s: usize| num(h, 2) < 24 && num(m, 2) < 60 && num(s, 2) < 60;
+    match digits(at) {
+        // 20990101120000 (DJI), with milliseconds 20990101120000123.
+        14 | 17 => {
+            (date(at, at + 4, at + 6) && time(at + 8, at + 10, at + 12)).then(|| at + digits(at))
+        }
+        // 20990101, then perhaps _120000 or _120000123 (Pixel).
+        8 if date(at, at + 4, at + 6) => {
+            let end = at + 8;
+            if b.get(end)
+                .is_some_and(|&c| matches!(c, b'_' | b'-' | b'T' | b' '))
+            {
+                let t = end + 1;
+                if matches!(digits(t), 6 | 9) && time(t, t + 2, t + 4) {
+                    return Some(t + digits(t));
+                }
+            }
+            Some(end)
+        }
+        // 2099-01-01, then perhaps " 12-00-00" (OBS), "_12.00.00", "T12:00:00" or " at 12.00.00" (macOS).
+        4 => {
+            let is = |i: usize, c: u8| b.get(i) == Some(&c);
+            let dashed =
+                is(at + 4, b'-') && digits(at + 5) == 2 && is(at + 7, b'-') && digits(at + 8) == 2;
+            if !dashed || !date(at, at + 5, at + 8) {
+                return None;
+            }
+            let end = at + 10;
+            for lead in [&b" at "[..], b" ", b"_", b"T"] {
+                if !b[end..].starts_with(lead) {
+                    continue;
+                }
+                let t = end + lead.len();
+                let Some(&sep) = b.get(t + 2).filter(|c| matches!(c, b'-' | b'.' | b':')) else {
+                    continue;
+                };
+                if digits(t) == 2
+                    && digits(t + 3) == 2
+                    && is(t + 5, sep)
+                    && digits(t + 6) == 2
+                    && time(t, t + 3, t + 6)
+                {
+                    return Some(t + 8);
+                }
+            }
+            Some(end)
+        }
+        _ => None,
+    }
 }
 
 /// Prepares the bodies of one `Transmit`: uploads go through the account's authenticated socket.
@@ -599,7 +719,22 @@ impl<T: SignalTransport> Uploader<'_, T> {
             ..Default::default()
         };
         match attachment.kind {
-            AttachmentKind::Image | AttachmentKind::Video => {}
+            // A picture or video keeps its own name when the format is not one of the album's
+            // (`features::ALBUM_TYPES`: what every client draws as visual media): MOV, MKV, WebM, 3GP, HEIC
+            // and the like travel alone and are shown as a file by some clients, where the name
+            // matters (user decision T2, "Their own name"). An MP4 or a re-encoded JPEG loses it as before
+            // (Desktop strips it). A name is no metadata of the content, and it is the user's own, but
+            // the recording time a camera put into it goes (`without_recording_time`, his "Drop the
+            // date/time").
+            AttachmentKind::Image | AttachmentKind::Video => {
+                if keeps_own_name(&attachment.mime) {
+                    fields.file_name = attachment
+                        .file_name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .and_then(without_recording_time);
+                }
+            }
             // The flag means "a video that loops": on an `image/gif` it would send the phones'
             // video players a file they cannot play.
             AttachmentKind::Gif => {
@@ -1109,6 +1244,83 @@ mod tests {
         let prepared = PreparedBody::text(&long);
         assert_eq!(prepared.ranges.len(), 1);
         assert_eq!(prepared.ranges[0].start, Some(2047));
+    }
+
+    /// T2, "Their own name": a format that travels alone keeps its file name, an album format loses it.
+    #[test]
+    fn a_picture_or_video_outside_the_album_formats_keeps_its_own_name() {
+        for kept in [
+            "video/quicktime",
+            "video/x-matroska",
+            "video/webm",
+            "video/3gpp",
+            "video/3gpp2",
+            "image/heic",
+            "image/heif",
+            "image/avif",
+            "VIDEO/QuickTime",
+        ] {
+            assert!(keeps_own_name(kept), "{kept} keeps its name");
+        }
+        for lost in [
+            "video/mp4",
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/webp",
+            "image/bmp",
+            "Video/MP4",
+            "IMAGE/JPEG",
+        ] {
+            assert!(!keeps_own_name(lost), "{lost} loses its name");
+        }
+    }
+
+    /// Review R-M1 LOW-4, his answer "Drop the date/time": the own name keeps everything but the
+    /// recording time a camera writes into it. Synthetic names only.
+    #[test]
+    fn a_kept_name_loses_the_recording_time() {
+        for (name, want) in [
+            ("VID_20990101_120000.3gp", Some("VID.3gp")),
+            ("DJI_20990101120000_0001_D.MOV", Some("DJI_0001_D.MOV")),
+            ("DJI_20990101120000123_0001_D.MOV", Some("DJI_0001_D.MOV")),
+            ("PXL_20990101_120000123.mkv", Some("PXL.mkv")),
+            ("IMG_20990101_120000_HDR.heic", Some("IMG_HDR.heic")),
+            ("clip_20990101.webm", Some("clip.webm")),
+            ("20990101_120000_clip.mov", Some("clip.mov")),
+            ("VID20990101.3gp", Some("VID.3gp")),
+            (
+                "Screen Recording 2099-01-01 at 12.00.00.mov",
+                Some("Screen Recording.mov"),
+            ),
+            ("trip 2099-01-01.mkv", Some("trip.mkv")),
+            ("Фільм 20990101.mov", Some("Фільм.mov")),
+            ("a_20990101_b_20990102_120000.mov", Some("a_b.mov")),
+            // Nothing left but the time: no name at all, as an MP4.
+            ("20990101_120000.mov", None),
+            ("2099-01-01 12-00-00.mkv", None),
+            ("20990101.heic", None),
+            // No date: the name as it is.
+            ("IMG_1234.MOV", Some("IMG_1234.MOV")),
+            ("Holiday.mov", Some("Holiday.mov")),
+            ("room 101.mov", Some("room 101.mov")),
+            ("take_000123.mov", Some("take_000123.mov")),
+            ("_clip_.mov", Some("_clip_.mov")),
+            ("12345678.mov", Some("12345678.mov")),
+            ("clip_20991301.mov", Some("clip_20991301.mov")),
+            ("clip_20990132.mov", Some("clip_20990132.mov")),
+            ("clip_209901011.mov", Some("clip_209901011.mov")),
+            ("2099-13-01.mkv", Some("2099-13-01.mkv")),
+            ("no extension 20990101", Some("no extension")),
+            (".mov", Some(".mov")),
+        ] {
+            assert_eq!(without_recording_time(name).as_deref(), want, "{name}");
+        }
+        // A time that is no time stays with the rest: only the date goes.
+        assert_eq!(
+            without_recording_time("VID_20990101_250000.3gp").as_deref(),
+            Some("VID_250000.3gp")
+        );
     }
 
     #[test]
@@ -2097,6 +2309,68 @@ mod tests {
                     world.cdn.seen.lock().unwrap().len(),
                     1,
                     "only the old attachment's local file went up"
+                );
+            })
+            .await;
+    }
+
+    /// User decision T2 ("Their own name"), through the call site that builds the pointer: a video
+    /// outside the album's types (a MOV) keeps its name, an MP4 loses it (review R-M1 MEDIUM-2), and a
+    /// kept name loses the recording time (review R-M1 LOW-4).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_video_outside_the_album_types_keeps_its_name_in_the_pointer() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let world = upload_world(Duration::from_millis(1));
+                let mut mov = core_attachment(
+                    &world,
+                    "core/aa/mov",
+                    AttachmentKind::Video,
+                    "video/quicktime",
+                    &[1u8; 3_000],
+                );
+                mov.file_name = Some("clip.mov".to_owned());
+                let mut mp4 = core_attachment(
+                    &world,
+                    "core/aa/mp4",
+                    AttachmentKind::Video,
+                    "video/mp4",
+                    &[2u8; 3_000],
+                );
+                mp4.file_name = Some("clip.mp4".to_owned());
+                let mut gp = core_attachment(
+                    &world,
+                    "core/aa/3gp",
+                    AttachmentKind::Video,
+                    "video/3gpp",
+                    &[3u8; 3_000],
+                );
+                gp.file_name = Some("VID_20990101_120000.3gp".to_owned());
+                let body = Body::Media {
+                    attachments: vec![mov, mp4, gp],
+                    caption: None,
+                };
+                let socket = Arc::new(StubSocket);
+                let stop = Stop::open();
+                let uploader = Uploader {
+                    shared: &world.shared,
+                    socket: &socket,
+                    local: kourier_model::MessageId(22),
+                    net_local: "1700000000022",
+                    stop: &stop,
+                };
+                let prepared = uploader.prepare(&body).await.expect("prepare");
+                assert_eq!(prepared.attachments.len(), 3);
+                assert_eq!(
+                    prepared.attachments[0].file_name.as_deref(),
+                    Some("clip.mov"),
+                    "a MOV keeps its name"
+                );
+                assert_eq!(prepared.attachments[1].file_name, None, "an MP4 loses it");
+                assert_eq!(
+                    prepared.attachments[2].file_name.as_deref(),
+                    Some("VID.3gp"),
+                    "a 3GP keeps its name without the recording time (his \"Drop the date/time\")"
                 );
             })
             .await;

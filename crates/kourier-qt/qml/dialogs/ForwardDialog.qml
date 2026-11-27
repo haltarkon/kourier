@@ -115,7 +115,7 @@ Kirigami.Dialog {
         Kirigami.Action {
             objectName: "forwardGo"
             text: L10n.i18nc("@action:button", "Forward")
-            icon.name: "mail-forward"
+            icon.name: Icons.forward
             enabled: root.canGo
             onTriggered: root.go()
         },

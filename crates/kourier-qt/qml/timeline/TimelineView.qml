@@ -208,6 +208,19 @@ QQC2.ScrollView {
     // The attachment question that was opened last (tests).
     property AttachmentDeleteDialog attachmentDialog: null
 
+    // The list's current row is the one of `message`, and the keyboard is in the list: false while that row has no delegate.
+    function focusMessage(message: real): bool {
+        for (let i = 0; i < list.count; ++i) {
+            const item = list.itemAtIndex(i) as MessageDelegate;
+            if (item !== null && item.messageId === message) {
+                list.forceActiveFocus();
+                list.currentIndex = i;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The row of a message, when it has a delegate (it is on screen or near it).
     function delegateFor(message: real): MessageDelegate {
         for (let i = 0; i < list.count; ++i) {
@@ -1057,7 +1070,7 @@ QQC2.ScrollView {
         HoverHandler {
             id: dragHover
 
-            enabled: App.split && !root.chatModel.selecting
+            enabled: App.layout.groupCount > 1 && !root.chatModel.selecting
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onPointChanged: {
                 if (!messageDragger.active && dragHover.point.pressedButtons === Qt.NoButton) {
@@ -1074,7 +1087,7 @@ QQC2.ScrollView {
             id: messageDragger
 
             target: null
-            enabled: messageDragger.active || (App.split && !root.chatModel.selecting && root.dragFrom > 0)
+            enabled: messageDragger.active || (App.layout.groupCount > 1 && !root.chatModel.selecting && root.dragFrom > 0)
             acceptedButtons: Qt.LeftButton
             acceptedModifiers: Qt.NoModifier
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1381,7 +1394,7 @@ QQC2.ScrollView {
             plate.pressAt = Qt.point(mouse.x, mouse.y);
             const p = plate.mapToItem(list.contentItem, mouse.x, mouse.y);
             const item = list.itemAt(p.x, p.y) as MessageDelegate;
-            plate.fromSelected = App.split && mouse.modifiers === Qt.NoModifier && item !== null && item.selected && root.chatModel.selectedCount > 0;
+            plate.fromSelected = App.layout.groupCount > 1 && mouse.modifiers === Qt.NoModifier && item !== null && item.selected && root.chatModel.selectedCount > 0;
         }
         onPositionChanged: mouse => {
             const scene = plate.mapToItem(null, mouse.x, mouse.y);

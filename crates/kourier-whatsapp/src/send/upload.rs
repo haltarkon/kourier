@@ -303,13 +303,18 @@ pub(crate) fn still(
     match kourier_media::clean_still(original, PICTURE_LEVEL) {
         Ok(cleaned) => {
             let decoded = kourier_media::decode(&cleaned.bytes);
-            let opens = decoded.is_ok();
+            // An animated WebP or APNG stays animated (`clean_still` keeps its frames) and no phone sends an
+            // `imageMessage` holding one: it goes as a document, as a GIF does (his answer "As a file").
+            let animated = kourier_media::is_animated(&cleaned.bytes);
+            let opens = decoded.is_ok() && !animated;
             let thumbnail = decoded
                 .and_then(|d| d.encode_jpeg(Some(THUMB_EDGE), THUMB_QUALITY))
                 .ok()
                 .map(|t| t.bytes)
                 .filter(|t| t.len() <= THUMB_MAX);
-            if !opens {
+            if animated {
+                tracing::info!("an animated picture; sent as a document");
+            } else if !opens {
                 tracing::info!("a picture stripped, not re-encoded; sent as a document");
             }
             Ok(Still {

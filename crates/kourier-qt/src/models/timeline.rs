@@ -787,6 +787,7 @@ fn actions_variant(a: &RowActions) -> QVariant {
         ("retry", QVariant::from(&a.retry)),
         ("askAttachments", QVariant::from(&a.ask_attachments)),
         ("saveAttachments", QVariant::from(&a.save_attachments)),
+        ("saveMarkdown", QVariant::from(&a.save_markdown)),
         ("showSender", QVariant::from(&a.show_sender)),
         ("showPeople", QVariant::from(&a.show_people)),
         ("forward", QVariant::from(&a.forward)),
@@ -1074,6 +1075,23 @@ impl qobject::TimelineModel {
             return;
         }
         let changes = shared.borrow_mut().source.copy_selected(conv, ids);
+        crate::controllers::defer(&shared, self.app.as_deref(), changes);
+    }
+
+    /// Save as Markdown…: asks for the selected messages as one file (the answer comes through the
+    /// `App`: the dialog, then the write). The mode stays on.
+    pub fn save_selected_markdown(self: Pin<&mut Self>) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let Some(conv) = self.selection.conversation() else {
+            return;
+        };
+        let ids = self.selection.ids();
+        if ids.is_empty() {
+            return;
+        }
+        let changes = shared.borrow_mut().source.markdown_selected(conv, ids);
         crate::controllers::defer(&shared, self.app.as_deref(), changes);
     }
 

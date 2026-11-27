@@ -532,6 +532,10 @@ pub struct RowActions {
     /// saved to a folder (the core's `MessageActions::save_attachments` is not empty; the blocks
     /// carry it as `save`).
     pub save_attachments: bool,
+    /// "Save as Markdown…" is offered for the MESSAGE (the core's `MessageActions::save_markdown`;
+    /// it implies `copy`, so [`RowActions::any`] needs no term of its own). Whether the chat may
+    /// be saved is the header's `export_off`, which the menu combines with this.
+    pub save_markdown: bool,
     /// "Show Sender's Page" is offered (the core's `MessageActions::show_sender`).
     pub show_sender: bool,
     /// The message mentions people the menu offers a page of (the core's
@@ -2093,6 +2097,8 @@ fn model_actions(msg: &Message) -> RowActions {
         retry: true,
         ask_attachments: false,
         save_attachments: false,
+        // (No core here to judge the flag: the pure fixture offers no Markdown save.)
+        save_markdown: false,
         // (No core here: the pure fixture offers no page.)
         show_sender: false,
         show_people: false,

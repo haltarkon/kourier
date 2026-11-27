@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ff2cc6293603d076f891c5345d9de9922e3a2a2b219924de6204ada980434855 # shrinks to ops = [Open(58, true, 0, 0, 0), Open(0, false, 0, 0, 0), Open(39, false, 11, 0, 0), Pin(0), Move(63, 5, 0, false), Pin(0), Focus(0), Move(190, 162, 0, false)]
+cc c1ff2148a085fdaf5af994f5b32df8f732554bdb95699f627499bb4c8a6fb0b9 # shrinks to ops = [Open(0, true, 0, 0, 0), Open(1, false, 30, 0, 0), Close(12), Open(38, true, 43, 0, 0), Open(39, false, 128, 0, 0), Move(8, 92, 0, false)], w = 100, h = 100, mw = 50, mh = 50, x = 0
+cc 5b76d6c08e3b1ebfa98ea258d44a94cac16debd250a60c2216aa54ad22c4a4c5 # shrinks to ops = [Open(74, false, 0, 0, 0), Open(0, false, 65, 0, 0), Open(5, false, 89, 0, 0), Open(18, false, 29, 0, 0), Pin(0), Close(9), Reopen, Open(114, false, 0, 0, 0), Close(48), Move(1, 0, 0, false), Open(0, false, 0, 0, 0)]

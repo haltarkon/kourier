@@ -337,7 +337,9 @@ MainWindow {
             if (win.noticeCount <= win.noticesBefore || App.exportBusy) return win.later("A's end");
             if (win.noticeText.indexOf("Exported ") !== 0) return win.fail("A's notice: " + win.noticeText);
             if (win.named("exportStrip")) return win.fail("the strip stays after the end");
-            if (win.footer.height !== 0) return win.fail("the strip keeps " + win.footer.height + " px after the end");
+            // The strip is gone; the footer's layout takes its new height at its next polish,
+            // which under load can come after the notice (strikes 2026-11-18 and 2026-11-19).
+            if (win.footer.height !== 0) return win.later("the footer to lose the strip's " + win.footer.height + " px");
             if (!App.timeline.selecting || App.timeline.selectedCount !== 1) return win.fail("A's end changed B's selection");
             App.timeline.selectClear();
             win.openConversation(CONVA);

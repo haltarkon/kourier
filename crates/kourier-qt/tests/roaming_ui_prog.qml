@@ -1550,8 +1550,13 @@ MainWindow {
             return true;
         });
         win.add("wait until the clock is inside the minute", () => {
-            if (win.coreNow() < win.m.end - 59000) return win.hold("the clock gets near the end");
-            return true;
+            // Bounded by the core's clock, not by `limit` ticks: the end lies up to 62 s ahead, more than 1500 ticks of
+            // 40 ms (it failed so under load, 2026-11-20). The process's own limit for this case is 170 s.
+            const now = win.coreNow();
+            if (now >= win.m.end - 59000) return true;
+            if (win.m.waitFrom === undefined) win.m.waitFrom = now;
+            if (now - win.m.waitFrom > 75000) return win.fail("never happened: the clock gets near the end (" + Math.round(win.m.end - 59000 - now) + " ms left)");
+            return false;
         });
         win.add("the click still gets through the dialog: the core refuses", () => {
             const d = win.muteUntilDialog;
