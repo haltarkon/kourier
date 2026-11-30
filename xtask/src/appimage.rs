@@ -513,20 +513,39 @@ pub struct PackageInfo {
     pub source_version: String,
 }
 
-/// Reads a line of `dpkg-query -W -f='${Version}\t${source:Package}\t${source:Version}\n'`.
-pub fn parse_package_info(line: &str) -> Result<PackageInfo> {
-    let fields: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
-    match fields[..] {
-        [version, source, source_version]
-            if !version.is_empty() && !source.is_empty() && !source_version.is_empty() =>
+/// What [`package_info`] asks `dpkg-query` for, one line per installed architecture.
+const PACKAGE_FORMAT: &str = "${Architecture}\t${Version}\t${source:Package}\t${source:Version}\n";
+
+/// The package architectures of what the AppImage bundles: the one of [`PINNED_ARCH`], and a
+/// package without one.
+const PACKAGE_ARCHS: [&str; 2] = ["amd64", "all"];
+
+/// Reads what `dpkg-query -W -f=`[`PACKAGE_FORMAT`] prints for one package: a line for each
+/// architecture it is installed for. A desktop with Wine or Steam has many libraries for i386
+/// beside amd64, and the two may be of different versions; the bundled file is the amd64 one.
+pub fn parse_package_info(text: &str) -> Result<PackageInfo> {
+    let mut lines = text
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<&str>>())
+        .filter(|fields| fields.first().is_some_and(|a| PACKAGE_ARCHS.contains(a)));
+    let found = (lines.next(), lines.next());
+    match found.0.as_deref() {
+        Some([_, version, source, source_version])
+            if found.1.is_none()
+                && !version.is_empty()
+                && !source.is_empty()
+                && !source_version.is_empty() =>
         {
             Ok(PackageInfo {
-                version: version.to_owned(),
-                source: source.to_owned(),
-                source_version: source_version.to_owned(),
+                version: (*version).to_owned(),
+                source: (*source).to_owned(),
+                source_version: (*source_version).to_owned(),
             })
         }
-        _ => bail!("expected \"version<TAB>source<TAB>source version\", got {line:?}"),
+        _ => bail!(
+            "expected one line \"architecture<TAB>version<TAB>source<TAB>source version\" of {}, got {text:?}",
+            PACKAGE_ARCHS.join(" or ")
+        ),
     }
 }
 
@@ -634,11 +653,7 @@ fn system_source(
 
 fn package_info(package: &str) -> Result<PackageInfo> {
     let out = stdout_of(
-        Command::new("dpkg-query").args([
-            "-W",
-            "-f=${Version}\t${source:Package}\t${source:Version}\n",
-            package,
-        ]),
+        Command::new("dpkg-query").args(["-W", &format!("-f={PACKAGE_FORMAT}"), package]),
         "dpkg-query",
     )?;
     parse_package_info(&out).with_context(|| format!("the version of package {package}"))
@@ -1208,16 +1223,36 @@ Setting rpath in ELF file /b/AppDir/usr/lib/libpulsecommon-16.1.so to $ORIGIN
     }
 
     #[test]
-    fn a_package_line_is_three_tab_separated_fields() {
-        assert_eq!(
-            parse_package_info("1:2.3-4\tsrc\t1:2.3-5\n").expect("info"),
-            PackageInfo {
-                version: "1:2.3-4".into(),
-                source: "src".into(),
-                source_version: "1:2.3-5".into()
-            }
-        );
-        for bad in ["", "a\tb\n", "a\t\tc", "a\tb\tc\td"] {
+    fn a_package_is_the_line_of_the_bundled_architecture() {
+        let info = PackageInfo {
+            version: "1:2.3-4".into(),
+            source: "src".into(),
+            source_version: "1:2.3-5".into(),
+        };
+        for good in [
+            "amd64\t1:2.3-4\tsrc\t1:2.3-5\n",
+            "all\t1:2.3-4\tsrc\t1:2.3-5\n",
+            // A package installed for i386 too: one line each, in either order, and the i386
+            // one may be of another version.
+            "amd64\t1:2.3-4\tsrc\t1:2.3-5\ni386\t1:2.3-4\tsrc\t1:2.3-5\n",
+            "i386\t1:2.2-1\tsrc\t1:2.2-1\namd64\t1:2.3-4\tsrc\t1:2.3-5\n",
+            // Another architecture's line is not read beyond its first field.
+            "i386\t\t\t\namd64\t1:2.3-4\tsrc\t1:2.3-5\n",
+        ] {
+            assert_eq!(parse_package_info(good).expect("info"), info, "{good:?}");
+        }
+        for bad in [
+            "",
+            "a\tb\n",
+            "amd64\ta\t\tc\n",
+            "amd64\ta\tb\tc\td\n",
+            "\ta\tb\tc\n",
+            // Installed for another architecture only.
+            "i386\t1:2.3-4\tsrc\t1:2.3-5\n",
+            // Two lines that could both be meant.
+            "amd64\ta\tb\tc\namd64\ta\tb\td\n",
+            "amd64\ta\tb\tc\nall\ta\tb\tc\n",
+        ] {
             assert!(parse_package_info(bad).is_err(), "{bad:?}");
         }
     }

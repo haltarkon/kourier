@@ -1424,6 +1424,79 @@ fn every_chat_that_waited_for_its_getchat_after_a_kill_comes_back_through_the_fr
     eprintln!("waiting chat loop: {kills} kills, {waited} with the supergroup waiting");
 }
 
+/// How long the two tests below stretch the window between the actor's look at the frames and its
+/// look at the answer (`Timings::answer_pause`): TDLib's frames and the answer behind them arrive
+/// inside it. Never asserted; a machine too slow for it only makes the tests weaker detectors.
+const ANSWER_PAUSE: Duration = Duration::from_millis(50);
+
+/// The forced form of the waiting loop's strikes (2026-11-12, -19 and -30: "the child failed (exit
+/// Some(7))"): frames and answers travel apart, so an answer that arrives between the actor's two
+/// looks passed the objects TDLib told before it. Here `getMe`'s answer made the link first, the
+/// supergroup was told after it, so no bound dropped it and `getChat` was never asked.
+#[test]
+fn the_objects_told_before_an_answer_are_learnt_before_the_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut run = open(Setup {
+        at: Some(dir.path().to_owned()),
+        timings: Timings {
+            learn_bound: Some(WAIT_BOUND),
+            answer_pause: ANSWER_PAUSE,
+            ..short()
+        },
+        ..Setup::login(script(dir.path(), Mode::WaitChat, &[]))
+    });
+    first_link(&mut run);
+    run.td.push_update(conn_update("connectionStateReady"));
+    assert!(
+        pump(&mut run, dir.path(), false, |r: &Run| r.td.held() > 0),
+        "the chat told past the bound was not asked"
+    );
+    run.td.release();
+    assert_eq!(run.end_with(Command::Shutdown), Exit::Shutdown);
+}
+
+/// The same race on the sync lane's slot: the chats TDLib tells right before the answer that ends
+/// the last list must be known when the fresh-link load looks at what the lists told. A chat first
+/// seen after it is a live chat whose last message and unread page nobody asks for in this run.
+#[test]
+fn the_chats_told_before_the_last_lists_end_get_their_fresh_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut script = fresh_script(dir.path(), Mode::FreshPlain);
+    let end = || td_error(404, "Not Found");
+    // The main list ends at once; the archive's one page tells everything and is the end too.
+    let mut told = std::mem::take(&mut script.rules[0].reply);
+    assert_eq!(told.pop(), Some(ok()), "the page's answer");
+    told.push(end());
+    script.rules.splice(
+        ..1,
+        [
+            Rule::nth("loadChats", 1, vec![end()]),
+            Rule::nth("loadChats", 2, told),
+        ],
+    );
+    let mut run = open(Setup {
+        timings: Timings {
+            answer_pause: ANSWER_PAUSE,
+            ..short()
+        },
+        ..Setup::resume(script, OWN_ID)
+    });
+    run.send(Command::Connect);
+    run.td.push_update(conn_update("connectionStateReady"));
+    let online = |r: &Run| matches!(*r.ends.conn.borrow(), ConnState::Online { .. });
+    assert!(pump(&mut run, dir.path(), true, online), "never online");
+    let want: BTreeSet<(i64, String)> = CHATS
+        .iter()
+        .flat_map(|&c| FRESH_UNREAD.map(|id| (c, (id * STEP).to_string())))
+        .collect();
+    assert_eq!(delivered(dir.path()).len(), want.len(), "the fresh load");
+    assert!(
+        delivered(dir.path()) == want,
+        "another message than its last and unread ones"
+    );
+    assert_eq!(run.end_with(Command::Shutdown), Exit::Shutdown);
+}
+
 /// C10b (critic B1, the second variant): the recovery's reconcile pages a kill's tail; live
 /// messages (the rest of the stream, a NEW one per chat) arrive while its first page is held and
 /// move the cursor above the range. The page is judged by its snapshot range: nothing is lost.

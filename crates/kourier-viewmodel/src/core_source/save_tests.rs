@@ -23,6 +23,7 @@ fn facts(file_name: Option<&str>, position: u32, sniffed: Option<&str>) -> SaveF
         file_name: file_name.map(str::to_owned),
         mime: Some("image/jpeg".into()),
         sniffed: sniffed.map(str::to_owned),
+        size: Some(48_213),
     }
 }
 
@@ -88,7 +89,8 @@ fn the_dialog_is_offered_the_name_the_facts_make() {
         src.take_saves(),
         [SaveAnswer::Suggested {
             attachment: AttachmentId(5),
-            name: "Flight plan.pdf".into()
+            name: "Flight plan.pdf".into(),
+            size: Some(48_213),
         }]
     );
     assert!(src.take_saves().is_empty(), "taken once");
@@ -115,6 +117,9 @@ fn the_dialog_is_offered_the_name_the_facts_make() {
         (done.saved, done.failed, done.failure),
         (0, 1, Some(SaveFailure::Gone))
     );
+    // The end of a name ask says which attachment it was about (a front end with several asks
+    // out matches by it: the core answers its queries in any order).
+    assert_eq!(done.asked, Some(AttachmentId(7)));
 }
 
 #[test]

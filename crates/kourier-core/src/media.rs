@@ -271,6 +271,21 @@ impl MediaHandles {
         kourier_blob::read_all(&blob.path, &key).map_err(CoreError::Blob)
     }
 
+    /// The first `max` bytes of `blob`'s plaintext (zeroized on drop): only the chunks that
+    /// hold them are read and authenticated, so a front-end can sniff the format of a file of
+    /// any size. Blocking, like [`read`](Self::read).
+    pub fn read_head(&self, blob: &MediaBlob, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+        use std::io::Read as _;
+        let key = kourier_blob::FileKey::from_bytes(*blob.key.expose());
+        let reader = kourier_blob::BlobReader::open(&blob.path, &key).map_err(CoreError::Blob)?;
+        let mut out = Zeroizing::new(Vec::with_capacity(max));
+        reader
+            .take(max as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| CoreError::Blob(kourier_blob::BlobError::from_io(e)))?;
+        Ok(out)
+    }
+
     /// RGBA pixels (`width` × `height`, each clamped to 1…256) of a blurhash placeholder.
     pub fn placeholder(&self, blurhash: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         kourier_media::blurhash_rgba(blurhash, width, height)

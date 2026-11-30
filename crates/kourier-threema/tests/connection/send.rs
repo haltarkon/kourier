@@ -3042,6 +3042,8 @@ async fn cooling_repeated_closes_never_reach_the_hold_a_later_row_completes_and_
 
     walk_until(&h, || m.csp_refused().len() == 12).await;
     wait_rows(&h, 0).await;
+    // The file empties at the commit and the WARN follows it: an answered command is behind both.
+    h.sync().await;
     assert_eq!(h.file_rows("send_receiver"), 0, "its receivers stayed");
     assert_eq!(h.file_rows("csp_nonce"), 2, "the nonces are permanent");
     assert_eq!(
@@ -3309,6 +3311,8 @@ async fn cooling_a_job_ends_at_its_twelfth_failed_run_child() {
     wait_boxes(&h, 2).await;
     through_echoes(&h, at(65), at(1_020)).await;
     wait_rows(&h, 0).await;
+    // The file empties at the commit and the WARN follows it: an answered command is behind both.
+    h.sync().await;
     assert_eq!(given_up(&warns), 1, "not one WARN send-job-given-up");
     reconnect_at(&mut h, at(1_025)).await;
     h.sync().await;

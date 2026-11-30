@@ -293,8 +293,7 @@ impl CoreSource {
             plan,
         };
         let failed_names = file_names(&input.plan);
-        self.next_request += 1;
-        let request = RequestId(self.next_request);
+        let request = self.new_request();
         self.export.stage = Stage::Building(Box::new(Active {
             request,
             conv,
@@ -440,8 +439,7 @@ impl CoreSource {
         {
             active.tries += 1;
             active.name = crate::save_name::with_number(&active.base, active.tries);
-            self.next_request += 1;
-            active.request = RequestId(self.next_request);
+            active.request = self.new_request();
             let command = UiCommand::ExportArchive {
                 request: active.request,
                 conv: active.conv,

@@ -137,7 +137,7 @@ pub enum MediaState {
 }
 
 impl MediaState {
-    fn from_attachment(s: AttachmentState) -> (Self, f32) {
+    pub fn from_attachment(s: AttachmentState) -> (Self, f32) {
         match s {
             AttachmentState::Remote => (Self::Remote, 0.0),
             AttachmentState::Downloading { done, total } => {
@@ -161,6 +161,38 @@ impl MediaState {
                 },
                 0.0,
             ),
+        }
+    }
+
+    /// What a block says of a state that needs words: it is gone, failed, or the phone is
+    /// asked ("No longer available", "Asking your phone…", "Your phone did not answer. …");
+    /// empty for a state that needs none. The same messages QML's blocks show (the words of
+    /// `MediaActions.askNote` and the blocks' notes), so one translation serves both
+    /// front-ends.
+    pub fn note(self) -> String {
+        match self {
+            Self::Failed => trc("@info", "Download failed"),
+            Self::Expired => trc("@info", "No longer available"),
+            Self::Unavailable => trc("@info", "Not available on this device"),
+            Self::Asking => trc("@info", "Asking your phone…"),
+            Self::NoAnswer => trc(
+                "@info",
+                "Your phone did not answer. Open Signal on your phone and try again.",
+            ),
+            Self::NoMessage => trc("@info", "Your phone no longer has this message."),
+            Self::NoFile => trc("@info", "Not on your phone either."),
+            Self::Remote | Self::Downloading | Self::Local => return String::new(),
+        }
+        .into_owned()
+    }
+
+    /// [`Self::note`] in a few words, for a pill on a picture or a small tile: the endings of
+    /// an ask are shortened ("No answer from your phone"), any other note is the same.
+    pub fn short_note(self) -> String {
+        match self {
+            Self::NoAnswer => trc("@info", "No answer from your phone").into_owned(),
+            Self::NoMessage | Self::NoFile => trc("@info", "Not on your phone").into_owned(),
+            other => other.note(),
         }
     }
 
@@ -2288,6 +2320,30 @@ pub fn cannot_send_text(reason: &CannotSend) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_media_state_has_words_only_when_it_needs_them() {
+        use MediaState as S;
+        for s in [S::Remote, S::Downloading, S::Local] {
+            assert!(s.note().is_empty() && s.short_note().is_empty(), "{s:?}");
+        }
+        for s in [
+            S::Failed,
+            S::Expired,
+            S::Unavailable,
+            S::Asking,
+            S::NoAnswer,
+            S::NoMessage,
+            S::NoFile,
+        ] {
+            assert!(!s.note().is_empty() && !s.short_note().is_empty(), "{s:?}");
+        }
+        // The ends of an ask are shortened for a pill; any other note is the same.
+        assert_eq!(S::Expired.short_note(), S::Expired.note());
+        assert_ne!(S::NoAnswer.short_note(), S::NoAnswer.note());
+        assert_eq!(S::NoMessage.short_note(), S::NoFile.short_note());
+        assert_eq!(S::NoAnswer.as_str(), "noanswer");
+    }
     use crate::fixture::{self, Fixture};
     use crate::names::NameMap;
     use crate::time::{CivilDate, FixedOffset, local_instant};

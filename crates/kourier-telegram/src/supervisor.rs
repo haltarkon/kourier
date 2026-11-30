@@ -92,6 +92,12 @@ pub(crate) struct Timings {
     /// IS the test binary).
     #[cfg(test)]
     pub(crate) learn_bound: Option<usize>,
+    /// How long the actor's `select!` waits between its look at the helper's frames and its look
+    /// at an answer (`actor::Actor::wake`): zero is the product's nothing. A test stretches that
+    /// window so the frames and the answer behind them both arrive inside it; like `learn_bound`
+    /// the field exists only in a test build.
+    #[cfg(test)]
+    pub(crate) answer_pause: Duration,
 }
 
 impl Default for Timings {
@@ -108,6 +114,8 @@ impl Default for Timings {
             close_drain: crate::actor::CLOSE_DRAIN,
             #[cfg(test)]
             learn_bound: None,
+            #[cfg(test)]
+            answer_pause: Duration::ZERO,
         }
     }
 }

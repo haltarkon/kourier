@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use kourier_backend_api::{BackendEvent, BackendNotice, IncomingMessage};
 use kourier_blob::FileKey;
-use kourier_fake::attachments::{synthetic_file, synthetic_image, synthetic_image_claiming};
+use kourier_fake::attachments::{
+    synthetic_clip, synthetic_file, synthetic_gif, synthetic_image, synthetic_image_claiming,
+};
 use kourier_fake::{Script, Step};
 use kourier_model::{
     Attachment, AttachmentKind, BlobKey, BlobRef, Body, ContactPatch, ConvKey, ConversationPatch,
@@ -1945,6 +1947,53 @@ pub(crate) fn with_fixture_media(script: Script) -> (Script, FixtureAvatars) {
         extra.push(message(2, voice));
     }
     (deliver_before_final_state(script, extra), avatars)
+}
+
+/// A blurhash the fixtures' placeholders use.
+const FIXTURE_BLURHASH: &str = "LKO2?U%2Tw=w]~RBVZRi};RPxuwH";
+
+/// What `--fixture-media` of the engine adds ([`crate::app::FixtureOptions::media_kinds`]): in the
+/// conversation with the first photo, after its newest message, an animated GIF, a sticker that
+/// is an animated GIF, and a video clip that waits for a click and has a blurhash. (Albums, a sticker, a file, a voice note and the gone
+/// states are in the showcase chats.)
+pub(crate) fn with_media_kinds(script: Script) -> Script {
+    let events: Vec<BackendEvent> = script.deliveries().into_iter().flatten().collect();
+    let photo = events.iter().find_map(|e| match e {
+        BackendEvent::Message(m) if matches!(m.body, Body::Media { .. }) => Some(m.clone()),
+        _ => None,
+    });
+    let Some(photo) = photo else { return script };
+    let newest = events
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Message(m) if m.conv == photo.conv => Some(m.sent_at),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(photo.sent_at);
+    let message = |n: i64, body: Body| {
+        let at = newest + n * 45_000;
+        let mut m = IncomingMessage::new(
+            photo.conv.clone(),
+            format!("{at}").as_str(),
+            photo.origin.clone(),
+            body,
+            at,
+            at + 500,
+        );
+        m.read = true;
+        BackendEvent::Message(m)
+    };
+    let media = |att: Attachment| Body::Media {
+        attachments: vec![att],
+        caption: None,
+    };
+    let extra = vec![
+        message(3, media(synthetic_gif(96, 64, 71, 3))),
+        message(4, Body::Sticker(Box::new(synthetic_gif(64, 64, 81, 3)))),
+        message(5, media(synthetic_clip(FIXTURE_BLURHASH))),
+    ];
+    deliver_before_final_state(script, extra)
 }
 
 /// A soft portrait silhouette on a gradient, in a hue of its own.

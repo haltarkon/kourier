@@ -34,6 +34,8 @@ pub struct ImageInfo {
     pub height: u32,
     /// MIME type of the container.
     pub mime: &'static str,
+    /// Whether the pixels have an alpha channel.
+    pub has_alpha: bool,
 }
 
 /// A decoded image, orientation applied.
@@ -66,10 +68,34 @@ pub struct Derived {
     pub thumbnail: Encoded,
 }
 
-fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, MediaError> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| MediaError::Decode(e.to_string()))?;
+/// The one format of `bytes` among JPEG, PNG, GIF, WebP and BMP, from their first bytes.
+fn fixed_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::WebP)
+    } else if bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
+    } else {
+        None
+    }
+}
+
+/// A reader of `bytes`; with `fixed` its format is the one [`fixed_format`] names (the
+/// preview of bytes from the network: nothing but those five, never a guess by content).
+fn reader_with(bytes: &[u8], fixed: bool) -> Result<ImageReader<Cursor<&[u8]>>, MediaError> {
+    let mut reader = if fixed {
+        let format = fixed_format(bytes).ok_or(MediaError::Unsupported)?;
+        ImageReader::with_format(Cursor::new(bytes), format)
+    } else {
+        ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| MediaError::Decode(e.to_string()))?
+    };
     if reader.format().is_none() {
         return Err(MediaError::Unsupported);
     }
@@ -93,11 +119,21 @@ fn swaps_axes(o: Orientation) -> bool {
 
 /// The image's display size and type, without decoding pixels.
 pub fn probe(bytes: &[u8]) -> Result<ImageInfo, MediaError> {
-    let reader = reader(bytes)?;
+    probe_with(bytes, false)
+}
+
+/// [`probe`] of a JPEG, PNG, GIF, WebP or BMP only, read as that format (the preview's).
+pub(crate) fn probe_fixed(bytes: &[u8]) -> Result<ImageInfo, MediaError> {
+    probe_with(bytes, true)
+}
+
+fn probe_with(bytes: &[u8], fixed: bool) -> Result<ImageInfo, MediaError> {
+    let reader = reader_with(bytes, fixed)?;
     let format = reader.format().ok_or(MediaError::Unsupported)?;
     let mut decoder = reader.into_decoder().map_err(MediaError::from_image)?;
     let (w, h) = decoder.dimensions();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let has_alpha = decoder.color_type().has_alpha();
     let (width, height) = if swaps_axes(orientation) {
         (h, w)
     } else {
@@ -107,15 +143,31 @@ pub fn probe(bytes: &[u8]) -> Result<ImageInfo, MediaError> {
         width,
         height,
         mime: format.to_mime_type(),
+        has_alpha,
     })
 }
 
 /// Decodes an image (the first frame of an animation) and applies its EXIF orientation.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, MediaError> {
-    let reader = reader(bytes)?;
+    decode_with(bytes, false)
+}
+
+/// [`decode`] of a JPEG, PNG, GIF, WebP or BMP only, read as that format (the preview's).
+pub(crate) fn decode_fixed(bytes: &[u8]) -> Result<Decoded, MediaError> {
+    decode_with(bytes, true)
+}
+
+fn decode_with(bytes: &[u8], fixed: bool) -> Result<Decoded, MediaError> {
+    let reader = reader_with(bytes, fixed)?;
     let format = reader.format().ok_or(MediaError::Unsupported)?;
     let mut decoder = reader.into_decoder().map_err(MediaError::from_image)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // `into_decoder` skips the reservation `ImageReader::decode` makes, and the JPEG, WebP, BMP
+    // and GIF decoders reserve nothing themselves: refuse a picture whose pixels alone would
+    // exceed the allocation limit before any buffer is made.
+    if decoder.total_bytes() > MAX_ALLOC {
+        return Err(MediaError::TooLarge);
+    }
     let mut image = DynamicImage::from_decoder(decoder).map_err(MediaError::from_image)?;
     image.apply_orientation(orientation);
     Ok(Decoded { image, format })
@@ -241,6 +293,18 @@ impl Decoded {
             None => self.image.clone(),
         };
         encode_jpeg(&flatten(&img), quality_byte(quality))
+    }
+
+    /// A PNG whose longest edge is at most `edge` (never upscaled), alpha kept, shrunk in two
+    /// steps when the picture is much larger (see [`Self::fit_thumbnail`]): what a preview uses
+    /// so the resize's float intermediate stays small.
+    pub(crate) fn preview_png(&self, edge: u32) -> Result<Encoded, MediaError> {
+        encode_png(&self.fit_thumbnail(edge))
+    }
+
+    /// Like [`Self::preview_png`] as a JPEG at `quality` (alpha composed onto white).
+    pub(crate) fn preview_jpeg(&self, edge: u32, quality: f32) -> Result<Encoded, MediaError> {
+        encode_jpeg(&flatten(&self.fit_thumbnail(edge)), quality_byte(quality))
     }
 
     /// Re-encodes at full size in a lossless or near-lossless form of its own kind: PNG stays
@@ -790,9 +854,19 @@ mod tests {
         ));
         // A PNG header claiming 100000 × 100000 pixels.
         let mut bomb = sample_image(8, 8, 1, SampleFormat::Png).unwrap();
-        bomb[16..20].copy_from_slice(&100_000u32.to_be_bytes());
-        bomb[20..24].copy_from_slice(&100_000u32.to_be_bytes());
-        assert!(decode(&bomb).is_err());
+        crate::sample::patch_png_size(&mut bomb, 100_000, 100_000);
+        // With a good IHDR checksum the refusal is the limit's, not a checksum error.
+        assert!(
+            matches!(decode(&bomb), Err(MediaError::TooLarge)),
+            "{:?}",
+            decode(&bomb).err()
+        );
+        assert!(matches!(decode_fixed(&bomb), Err(MediaError::TooLarge)));
+        // Only five formats are read by the fixed reader.
+        assert!(matches!(
+            decode_fixed(b"II*\0\x08\0\0\0rest"),
+            Err(MediaError::Unsupported)
+        ));
         assert!(blurhash_rgba("??", 4, 4).is_err());
     }
 

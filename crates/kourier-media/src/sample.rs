@@ -110,6 +110,30 @@ pub fn sample_image(
     }
 }
 
+/// An animated GIF of `frames` frames (2 to 16), each a [`sample_image`] of its own seed:
+/// the fixtures' GIFs and GIF stickers.
+pub fn sample_animated_gif(
+    width: u32,
+    height: u32,
+    seed: u64,
+    frames: u32,
+) -> Result<Vec<u8>, MediaError> {
+    let mut out = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+        for i in 0..frames.clamp(2, 16) {
+            let still = sample_image(width, height, seed + u64::from(i), SampleFormat::Png)?;
+            let rgba = image::load_from_memory(&still)
+                .map_err(MediaError::from_image)?
+                .to_rgba8();
+            let delay = image::Delay::from_numer_denom_ms(200, 1);
+            enc.encode_frame(image::Frame::from_parts(rgba, 0, 0, delay))
+                .map_err(MediaError::from_image)?;
+        }
+    }
+    Ok(out)
+}
+
 fn write(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, MediaError> {
     let mut out = Vec::new();
     img.write_to(&mut Cursor::new(&mut out), format)
@@ -352,6 +376,26 @@ fn gps_tiff() -> Vec<u8> {
         t.extend(d.to_le_bytes());
     }
     t
+}
+
+/// Test helper: sets the size in a PNG's IHDR and fixes the chunk's CRC, so a decoder meets the
+/// size limit and not a checksum error.
+#[cfg(test)]
+pub(crate) fn patch_png_size(png: &mut [u8], width: u32, height: u32) {
+    png[16..20].copy_from_slice(&width.to_be_bytes());
+    png[20..24].copy_from_slice(&height.to_be_bytes());
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &png[12..29] {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    png[29..33].copy_from_slice(&(!crc).to_be_bytes());
 }
 
 #[cfg(test)]

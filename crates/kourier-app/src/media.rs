@@ -36,6 +36,12 @@ pub enum MediaError {
     /// The file name is empty, too long or not a plain name.
     #[error("invalid file name")]
     InvalidName,
+    /// The pasted bytes held at once would pass [`PASTE_BUDGET`].
+    #[error("too many pasted files")]
+    Budget,
+    /// No open upload has this token (finished, dropped for idleness, or never opened).
+    #[error("no such upload")]
+    NoUpload,
     /// The encrypted file is missing, truncated, tampered with, or the key is wrong.
     #[error("blob: {0}")]
     Blob(#[from] kourier_blob::BlobError),
@@ -163,8 +169,37 @@ fn avatar_url(handle: u64, rev: u32) -> String {
     format!("image://kourier/avatar/{handle}?v={rev}")
 }
 
+/// Most pasted bytes held at once per engine (open uploads and files the core has not stored
+/// yet). The bytes are in the runtime tmpfs, which is RAM (architecture §13 phase H, C3).
+pub const PASTE_BUDGET: u64 = 512 * 1024 * 1024;
+
+/// An upload that is not continued within this long is deleted.
+pub const UPLOAD_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A paste that arrives in chunks (`strip.paste`): its file, being written.
+struct OpenUpload {
+    dir: PathBuf,
+    path: PathBuf,
+    file: std::fs::File,
+    bytes: u64,
+    touched: std::time::Instant,
+}
+
+/// What the spool holds: the budget's count and the open uploads.
+#[derive(Default)]
+struct Spool {
+    /// Bytes of open uploads and of files not released yet.
+    held: u64,
+    /// The size of each file by its folder (released with the file).
+    sizes: HashMap<PathBuf, u64>,
+    open: HashMap<u64, OpenUpload>,
+    next: u64,
+}
+
 /// Files pasted into the composer, in the tmpfs media cache.
 pub struct PastedFiles {
+    spool: Mutex<Spool>,
+    budget: u64,
     cache: Option<MediaCache>,
     /// Directories made by [`PastedFiles::save`] (one per file, so the file keeps its name).
     dirs: Mutex<Vec<PathBuf>>,
@@ -205,24 +240,40 @@ impl PastedFiles {
             }
         };
         Self {
+            spool: Mutex::new(Spool::default()),
+            budget: PASTE_BUDGET,
             cache,
             dirs: Mutex::new(Vec::new()),
             pictures: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
-    /// Writes `bytes` as a new 0600 file called `name` (a plain file name such as
-    /// `Pasted image.png`) and returns its path for `SendFiles`. Blocking (small files).
-    pub fn save(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, MediaError> {
-        let cache = self.cache.as_ref().ok_or(MediaError::NoCache)?;
-        if name.is_empty()
+    /// The same with another budget (tests, and the fixture-only hook of the engine).
+    #[must_use]
+    pub fn with_budget(mut self, budget: u64) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    fn spool(&self) -> std::sync::MutexGuard<'_, Spool> {
+        self.spool.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Bytes held now (open uploads and unreleased files).
+    pub fn held(&self) -> u64 {
+        self.spool().held
+    }
+
+    fn valid_name(name: &str) -> bool {
+        !(name.is_empty()
             || name.len() > 200
             || name.contains(['/', '\0'])
             || name == "."
-            || name == ".."
-        {
-            return Err(MediaError::InvalidName);
-        }
+            || name == "..")
+    }
+
+    /// A new private folder (0700) with a random name, remembered as ours.
+    fn new_dir(&self, cache: &MediaCache) -> std::io::Result<PathBuf> {
         let mut random = [0u8; 12];
         rand::rng().fill_bytes(&mut random);
         let dir = cache.dir().join(
@@ -236,6 +287,137 @@ impl PastedFiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(dir.clone());
+        Ok(dir)
+    }
+
+    /// Opens a spool file called `name` for a paste that comes in chunks and returns its token.
+    /// Blocking (a `mkdir` and an open).
+    pub fn begin_upload(&self, name: &str) -> Result<u64, MediaError> {
+        let cache = self.cache.as_ref().ok_or(MediaError::NoCache)?;
+        if !Self::valid_name(name) {
+            return Err(MediaError::InvalidName);
+        }
+        let dir = self.new_dir(cache)?;
+        let path = dir.join(name);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        let file = match file {
+            Ok(f) => f,
+            Err(e) => {
+                self.forget_dir(&dir);
+                return Err(e.into());
+            }
+        };
+        let mut spool = self.spool();
+        spool.next += 1;
+        let token = spool.next;
+        spool.open.insert(
+            token,
+            OpenUpload {
+                dir,
+                path,
+                file,
+                bytes: 0,
+                touched: std::time::Instant::now(),
+            },
+        );
+        Ok(token)
+    }
+
+    /// Appends a chunk. Past the budget nothing is written and the answer is
+    /// [`MediaError::Budget`] (the caller drops the upload). Blocking (a write to tmpfs).
+    pub fn append_upload(&self, token: u64, chunk: &[u8]) -> Result<(), MediaError> {
+        let mut spool = self.spool();
+        let held = spool.held;
+        let len = chunk.len() as u64;
+        let up = spool.open.get_mut(&token).ok_or(MediaError::NoUpload)?;
+        if held.saturating_add(len) > self.budget {
+            return Err(MediaError::Budget);
+        }
+        up.file.write_all(chunk)?;
+        up.bytes += len;
+        up.touched = std::time::Instant::now();
+        spool.held += len;
+        Ok(())
+    }
+
+    /// Closes the upload and returns the file's path; it is ours (`owns`) until released.
+    pub fn finish_upload(&self, token: u64) -> Result<PathBuf, MediaError> {
+        let up = self
+            .spool()
+            .open
+            .remove(&token)
+            .ok_or(MediaError::NoUpload)?;
+        let mut spool = self.spool();
+        let OpenUpload {
+            dir,
+            path,
+            mut file,
+            bytes,
+            ..
+        } = up;
+        spool.sizes.insert(dir, bytes);
+        drop(spool);
+        file.flush()?;
+        Ok(path)
+    }
+
+    /// Deletes an open upload and gives its bytes back to the budget.
+    pub fn abort_upload(&self, token: u64) -> bool {
+        let up = {
+            let mut spool = self.spool();
+            let Some(up) = spool.open.remove(&token) else {
+                return false;
+            };
+            spool.held = spool.held.saturating_sub(up.bytes);
+            up
+        };
+        drop(up.file);
+        self.forget_dir(&up.dir);
+        true
+    }
+
+    /// Deletes every upload not continued for `idle`; the tokens that went.
+    pub fn expire_idle(&self, idle: std::time::Duration) -> Vec<u64> {
+        let stale: Vec<u64> = self
+            .spool()
+            .open
+            .iter()
+            .filter(|(_, u)| u.touched.elapsed() >= idle)
+            .map(|(t, _)| *t)
+            .collect();
+        for t in &stale {
+            self.abort_upload(*t);
+        }
+        stale
+    }
+
+    /// Whether an upload is open.
+    pub fn has_open_uploads(&self) -> bool {
+        !self.spool().open.is_empty()
+    }
+
+    fn forget_dir(&self, dir: &Path) {
+        self.dirs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|d| d != dir);
+        if let Err(e) = std::fs::remove_dir_all(dir) {
+            tracing::debug!(error = %e, "removing a pasted file failed");
+        }
+    }
+
+    /// Writes `bytes` as a new 0600 file called `name` (a plain file name such as
+    /// `Pasted image.png`) and returns its path for `SendFiles`. Blocking (small files).
+    pub fn save(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, MediaError> {
+        let cache = self.cache.as_ref().ok_or(MediaError::NoCache)?;
+        if !Self::valid_name(name) {
+            return Err(MediaError::InvalidName);
+        }
+        let dir = self.new_dir(cache)?;
         let path = dir.join(name);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -244,6 +426,10 @@ impl PastedFiles {
             .open(&path)?;
         file.write_all(bytes)?;
         file.flush()?;
+        // Counted, so that a release gives it back (the budget is checked by uploads only).
+        let mut spool = self.spool();
+        spool.held += bytes.len() as u64;
+        spool.sizes.insert(dir, bytes.len() as u64);
         Ok(path)
     }
 
@@ -308,6 +494,13 @@ impl PastedFiles {
             return false;
         };
         let dir = dirs.swap_remove(at);
+        drop(dirs);
+        {
+            let mut spool = self.spool();
+            if let Some(size) = spool.sizes.remove(&dir) {
+                spool.held = spool.held.saturating_sub(size);
+            }
+        }
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             tracing::debug!(error = %e, "removing a pasted file failed");
         }
@@ -316,6 +509,7 @@ impl PastedFiles {
 
     /// Deletes every pasted file (exit).
     pub fn clear(&self) {
+        *self.spool() = Spool::default();
         self.dirs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -463,5 +657,90 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn an_upload_in_chunks_becomes_a_file_the_release_gives_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let pasted = PastedFiles::new(&dir.path().join("media"));
+        let t = pasted.begin_upload("Pasted image.png").unwrap();
+        pasted.append_upload(t, b"abc").unwrap();
+        pasted.append_upload(t, b"defg").unwrap();
+        assert_eq!(pasted.held(), 7);
+        let path = pasted.finish_upload(t).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdefg");
+        assert!(pasted.owns(&path));
+        assert!(!pasted.has_open_uploads());
+        assert!(matches!(
+            pasted.append_upload(t, b"x"),
+            Err(MediaError::NoUpload)
+        ));
+        assert_eq!(pasted.held(), 7);
+        assert!(pasted.release(&path));
+        assert_eq!(pasted.held(), 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_budget_refuses_a_chunk_that_does_not_fit_and_an_abort_gives_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let pasted = PastedFiles::new(&dir.path().join("media")).with_budget(10);
+        let a = pasted.begin_upload("a").unwrap();
+        pasted.append_upload(a, &[0; 6]).unwrap();
+        let b = pasted.begin_upload("b").unwrap();
+        assert!(matches!(
+            pasted.append_upload(b, &[0; 5]),
+            Err(MediaError::Budget)
+        ));
+        assert_eq!(pasted.held(), 6, "a refused chunk is not counted");
+        pasted.append_upload(b, &[0; 4]).unwrap();
+        assert_eq!(pasted.held(), 10);
+        assert!(pasted.abort_upload(a));
+        assert!(!pasted.abort_upload(a));
+        assert_eq!(pasted.held(), 4);
+        pasted.append_upload(b, &[0; 6]).unwrap();
+        // A finished file keeps its bytes counted until it is released.
+        let path = pasted.finish_upload(b).unwrap();
+        assert_eq!(pasted.held(), 10);
+        assert!(pasted.release(&path));
+        assert_eq!(pasted.held(), 0);
+    }
+
+    #[test]
+    fn an_idle_upload_is_dropped_with_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pasted = PastedFiles::new(&dir.path().join("media"));
+        let t = pasted.begin_upload("a").unwrap();
+        pasted.append_upload(t, b"xyz").unwrap();
+        let folder = dir.path().join("media").join("paste");
+        let count = || std::fs::read_dir(&folder).map_or(0, Iterator::count);
+        assert_eq!(count(), 1);
+        // Not idle for an hour yet.
+        assert!(
+            pasted
+                .expire_idle(std::time::Duration::from_secs(3600))
+                .is_empty()
+        );
+        assert_eq!(pasted.expire_idle(std::time::Duration::ZERO), vec![t]);
+        assert_eq!(pasted.held(), 0);
+        assert_eq!(count(), 0);
+        assert!(!pasted.has_open_uploads());
+        assert!(matches!(
+            pasted.append_upload(t, b"x"),
+            Err(MediaError::NoUpload)
+        ));
+    }
+
+    #[test]
+    fn an_upload_name_must_be_a_plain_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let pasted = PastedFiles::new(&dir.path().join("media"));
+        for bad in ["", "..", "a/b", "a\0b"] {
+            assert!(matches!(
+                pasted.begin_upload(bad),
+                Err(MediaError::InvalidName)
+            ));
+        }
+        assert!(!pasted.has_open_uploads());
     }
 }

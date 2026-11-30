@@ -119,6 +119,12 @@ impl MediaCache {
     }
 }
 
+/// Whether the directory `path` exists and is on tmpfs or ramfs (`false` when it cannot be
+/// looked at): the check the engine makes before it hands a plaintext copy out.
+pub fn is_memory_dir(path: &Path) -> bool {
+    is_memory_fs(path).unwrap_or(false)
+}
+
 /// `statfs(2)`: is `path` on tmpfs or ramfs?
 fn is_memory_fs(path: &Path) -> io::Result<bool> {
     let c_path = CString::new(path.as_os_str().as_bytes())

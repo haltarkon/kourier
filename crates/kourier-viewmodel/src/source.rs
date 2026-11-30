@@ -155,6 +155,8 @@ pub enum SaveAnswer {
         attachment: AttachmentId,
         /// The cleaned name (personal data: never log it).
         name: String,
+        /// The plaintext size the core recorded, when it did.
+        size: Option<u64>,
     },
     /// A save ([`UiSource::save_to`]) or a batch ([`UiSource::save_all`]) ended.
     Done(SaveOutcome),
@@ -173,6 +175,10 @@ pub struct SaveOutcome {
     pub dir: PathBuf,
     /// The class of the last failure, when `failed > 0`.
     pub failure: Option<SaveFailure>,
+    /// For the end of a name ask ([`UiSource::ask_save`]) that found no attachment: the
+    /// attachment asked about (the core answers its queries in any order, so a front-end that
+    /// has several asks out matches the answer by it). `None` for a save or a batch.
+    pub asked: Option<AttachmentId>,
 }
 
 impl std::fmt::Debug for SaveAnswer {
@@ -344,9 +350,16 @@ pub struct EditTarget {
     pub text: String,
     /// It is the caption of a message with files: it may be emptied, which removes it.
     pub caption: bool,
+    /// The id of this offer (`CoreSource::edit_target_markdown`): the editor gives it back when
+    /// it saves. 0 where the source makes no offers.
+    pub offer: u64,
 }
 
-crate::safe_debug!(EditTarget { message, caption });
+crate::safe_debug!(EditTarget {
+    message,
+    caption,
+    offer
+});
 
 /// The end of a replace's own login ([`UiSource::take_replace_news`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,6 +755,7 @@ pub trait UiSource {
                     message,
                     text,
                     caption,
+                    offer: 0,
                 }
             })
     }

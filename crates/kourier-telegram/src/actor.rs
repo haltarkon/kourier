@@ -659,6 +659,8 @@ impl Actor {
             },
         );
         let beat = self.timings.beat;
+        #[cfg(test)]
+        let pause = self.timings.answer_pause;
         let staged = !self.group.is_empty();
         let commit_full = self.group.full(self.clock.now_ms());
         let Self {
@@ -715,6 +717,9 @@ impl Actor {
         let answer = async move {
             match pending {
                 Some((asked, fut)) => {
+                    #[cfg(test)]
+                    let result = tests::paused(fut, pause).await;
+                    #[cfg(not(test))]
                     let result = fut.as_mut().await;
                     (*asked, result)
                 }
@@ -724,6 +729,9 @@ impl Actor {
         let fetched = async move {
             match fetch {
                 Some((ask, fut)) => {
+                    #[cfg(test)]
+                    let result = tests::paused(fut, pause).await;
+                    #[cfg(not(test))]
                     let result = fut.as_mut().await;
                     (ask.clone(), result)
                 }
@@ -746,7 +754,7 @@ impl Actor {
         };
         let silent = optional_instant(silent_at);
         let probe_time = optional_instant(probe_at);
-        tokio::select! {
+        let wake = tokio::select! {
             biased;
             () = cancel.cancelled() => Wake::Cancelled,
             // A full group commit goes before the next frame (64 frames or 50 ms).
@@ -756,6 +764,7 @@ impl Actor {
             sent = acked => Wake::Acked(sent),
             // Frames before answers: TDLib sends the next state BEFORE the answer of the request
             // that caused it, and the two travel apart (the update queue, the answer's oneshot).
+            // The order of the arms alone does not give that: `frames_first`, below.
             frame = inbound => Wake::Inbound(frame),
             (asked, result) = answer => Wake::Answer(asked, result),
             (ask, result) = fetched => Wake::Fetched(ask, result),
@@ -771,6 +780,37 @@ impl Actor {
             () = tick => Wake::Tick,
             () = silent => Wake::Silent,
             () = probe_time => Wake::ProbeTime,
+        };
+        self.frames_first(wake)
+    }
+
+    /// `wake`, or the oldest frame that still waits when `wake` is an answer. The `select!` looks
+    /// at the frames and then at the answers, and the reader's thread runs between the two looks:
+    /// the frames and the answer behind them can arrive there, and the answer won although TDLib
+    /// told the frames first (the waiting kill loop's strikes: the link was made before the
+    /// objects of `getMe`'s stream were learnt). The reader queues a frame before it routes the
+    /// next answer, so once an answer is here every frame before it is in the queue: the answer
+    /// goes back into its slot, ready, and is handed out when no frame waits.
+    fn frames_first(&mut self, wake: Wake) -> Wake {
+        let Some(live) = self.live.as_mut() else {
+            return wake;
+        };
+        match wake {
+            Wake::Answer(asked, result) => match live.helper.inbound().try_recv() {
+                Ok(frame) => {
+                    live.pending = Some((asked, Box::pin(std::future::ready(result))));
+                    Wake::Inbound(Some(frame))
+                }
+                Err(_) => Wake::Answer(asked, result),
+            },
+            Wake::Fetched(ask, result) => match live.helper.inbound().try_recv() {
+                Ok(frame) => {
+                    live.fetch = Some((ask, Box::pin(std::future::ready(result))));
+                    Wake::Inbound(Some(frame))
+                }
+                Err(_) => Wake::Fetched(ask, result),
+            },
+            wake => wake,
         }
     }
 

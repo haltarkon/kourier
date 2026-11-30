@@ -20,8 +20,9 @@ uuid.workspace = true
 # Grapheme clusters, for the cut of a long text ("Read more"). Already in the lock file
 # (through cxx-qt's build dependencies).
 unicode-segmentation = "1"
+# The composer's Markdown (`markdown_in`: where the inline spans are in what was typed), and the
+# oracle of `markdown::tests`. Already in the lock file.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true
-# The oracle of `markdown::tests`: the program itself has no parser (the writer's rules W1-W7).
-pulldown-cmark = { version = "0.13", default-features = false }

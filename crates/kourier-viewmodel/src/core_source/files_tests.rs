@@ -37,6 +37,7 @@ fn request(serial: u64, names: &[&str]) -> PlanRequest {
         caption: false,
         caption_text: None,
         reply: false,
+        markdown: false,
     }
 }
 
@@ -1436,4 +1437,214 @@ fn every_merge_is_told_also_of_a_chat_that_is_not_open() {
     );
     assert!(src.take_merges().is_empty(), "told once");
     settle(&mut src, &sent, &store);
+}
+
+// ---- request origins (X4c1): sources of one core keep their ids apart ----
+
+/// The refusal of `request` that names the file at `index` (too large) among `paths`.
+fn refusing(request: RequestId, paths: &[std::path::PathBuf], index: usize) -> UiEvent {
+    use kourier_core::facade::{ActionSubject, FileRefusal, RefusedFile, RefusedFiles};
+    UiEvent::ActionFailed {
+        account: None,
+        action: "SendFiles",
+        error: std::sync::Arc::new(CoreError::InvalidInput("x")),
+        subject: ActionSubject::Files(std::sync::Arc::new(RefusedFiles {
+            conv: CONV,
+            request,
+            as_file: vec![false; paths.len()],
+            with_location: vec![false; paths.len()],
+            paths: paths.to_vec().into(),
+            caption: None,
+            reply_to: None,
+            refused: vec![RefusedFile {
+                index,
+                reason: FileRefusal::TooLarge {
+                    max: 1_000,
+                    chat: true,
+                },
+            }],
+        })),
+    }
+}
+
+#[test]
+fn two_sources_with_different_origins_keep_their_ids_apart() {
+    let store = Store::new(&[(1, 3)]);
+    let (mut a, sent_a) = opened(&store);
+    let (mut b, sent_b) = opened(&store);
+    a.set_request_origin(1 << 40);
+    b.set_request_origin(2 << 40);
+    a.send_files(CONV, files(2), Vec::new(), Vec::new(), "", None)
+        .expect("a sends");
+    b.send_files(CONV, files(3), Vec::new(), Vec::new(), "", None)
+        .expect("b sends");
+    let (ra, rb) = (sends(&sent_a)[0].0, sends(&sent_b)[0].0);
+    assert_eq!(ra.0, (1 << 40) + 1);
+    assert_eq!(rb.0, (2 << 40) + 1);
+    assert_ne!(ra, rb);
+    // Each hears the other's answers (one core, many sources) and none of them counts.
+    let ch = a.on_event(&copied(CONV, rb, 3, 3));
+    assert!(!ch.files);
+    assert_eq!(a.preparing_files(CONV), 2);
+    assert_eq!(a.prepared_files(CONV), 0);
+    let ch = a.on_event(&stored(CONV, rb));
+    assert!(!ch.files);
+    assert_eq!(a.preparing_files(CONV), 2);
+    assert!(a.take_finished_sends().is_empty());
+    // Its own answers do.
+    assert!(a.on_event(&copied(CONV, ra, 1, 2)).files);
+    assert_eq!(a.prepared_files(CONV), 1);
+    assert!(a.on_event(&stored(CONV, ra)).files);
+    assert_eq!(a.preparing_files(CONV), 0);
+    assert_eq!(b.preparing_files(CONV), 3, "b's count is untouched");
+    // Forwards and exports draw from the same counter: the next id is the origin's second.
+    b.send_files(CONV, files(1), Vec::new(), Vec::new(), "", None)
+        .expect("b sends again");
+    assert_eq!(sends(&sent_b)[1].0.0, (2 << 40) + 2);
+}
+
+#[test]
+fn a_refusal_of_a_request_this_source_did_not_send_changes_nothing_and_resends_nothing() {
+    let store = Store::new(&[(1, 3)]);
+    let (mut a, sent_a) = opened(&store);
+    let (mut b, sent_b) = opened(&store);
+    a.set_request_origin(1 << 40);
+    b.set_request_origin(2 << 40);
+    let paths = files(3);
+    b.send_files(CONV, paths.clone(), Vec::new(), Vec::new(), "", None)
+        .expect("b sends");
+    let rb = sends(&sent_b)[0].0;
+    // a sent one of its own, so that a stray answer could hit a live request.
+    a.send_files(CONV, files(1), Vec::new(), Vec::new(), "", None)
+        .expect("a sends");
+    let before = sends(&sent_a).len();
+    let ch = a.on_event(&refusing(rb, &paths, 0));
+    assert!(!ch.files && !ch.notice, "nothing changed: {ch:?}");
+    assert_eq!(sends(&sent_a).len(), before, "nothing was sent again");
+    assert!(a.take_refused_files().is_none());
+    assert_eq!(a.preparing_files(CONV), 1, "its own request is still there");
+    // The source that sent it does handle it: the rest goes out again, the named file returns.
+    let ch = b.on_event(&refusing(rb, &paths, 0));
+    assert!(ch.files);
+    assert_eq!(sends(&sent_b).len(), 2);
+    assert!(b.take_refused_files().is_some());
+}
+
+#[test]
+fn a_source_without_an_origin_still_handles_every_refusal_of_its_own() {
+    let store = Store::new(&[(1, 3)]);
+    let (mut src, sent) = opened(&store);
+    let paths = files(3);
+    src.send_files(CONV, paths.clone(), Vec::new(), Vec::new(), "", None)
+        .expect("sent");
+    let first = sends(&sent)[0].0;
+    assert_eq!(first.0, 1, "no origin: the ids count from 1 as before");
+    let ch = src.on_event(&refusing(first, &paths, 1));
+    assert!(ch.files);
+    let again = sends(&sent);
+    assert_eq!(again.len(), 2);
+    assert_eq!(again[1].1, 2, "the other two went out again");
+    assert_eq!(src.take_refused_files().expect("returned").files.len(), 1);
+    // The request that went out again is refused in its turn (its id is the second).
+    let second = again[1].0;
+    assert_eq!(second.0, 2);
+    let ch = src.on_event(&refusing(second, &paths[..2], 0));
+    assert!(ch.files);
+    assert_eq!(sends(&sent).len(), 3);
+    assert!(src.take_refused_files().is_some());
+    // An id above its counter is nobody's of its own.
+    assert!(!src.on_event(&refusing(RequestId(99), &paths, 0)).files);
+}
+
+// ---- Markdown captions (X4c1) ----
+
+fn bold_store() -> Store {
+    let mut store = Store::new(&[(1, 3)]);
+    store.features.formatting.insert(
+        kourier_model::FormatKind::Bold,
+        kourier_model::Support::Full,
+    );
+    store
+}
+
+fn send_files_texts(sent: &Sent) -> Vec<Option<Text>> {
+    sent.borrow()
+        .iter()
+        .filter_map(|c| match c {
+            UiCommand::SendFiles { caption, .. } => Some(caption.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_markdown_caption_goes_as_ranges_and_the_plain_one_as_typed() {
+    let store = bold_store();
+    let (mut src, sent) = opened(&store);
+    src.send_files_markdown(CONV, files(1), Vec::new(), Vec::new(), "a **b**", None)
+        .expect("sent");
+    let (mut plain, sent_plain) = opened(&store);
+    plain
+        .send_files(CONV, files(1), Vec::new(), Vec::new(), "a **b**", None)
+        .expect("sent");
+    let md = send_files_texts(&sent)[0].clone().expect("caption");
+    assert_eq!(md.body, "a b");
+    assert_eq!(md.ranges.len(), 1);
+    let typed = send_files_texts(&sent_plain)[0].clone().expect("caption");
+    assert_eq!(typed.body, "a **b**", "Qt's path keeps what was typed");
+    assert!(typed.ranges.is_empty());
+    // No caption: the files go alone; no files: nothing goes.
+    let (mut src, sent) = opened(&store);
+    src.send_files_markdown(CONV, files(1), Vec::new(), Vec::new(), "  ", None)
+        .expect("sent");
+    assert_eq!(send_files_texts(&sent), [None]);
+    assert!(matches!(
+        src.send_files_markdown(CONV, Vec::new(), Vec::new(), Vec::new(), "x", None),
+        Err(SourceError::Empty)
+    ));
+}
+
+#[test]
+fn the_plan_reads_a_markdown_caption_and_counts_its_parsed_body() {
+    let store = bold_store();
+    let (mut src, sent) = opened(&store);
+    let mut wanted = request(1, &["a.jpg"]);
+    wanted.caption = true;
+    wanted.markdown = true;
+    wanted.caption_text = Some("**bold** end".into());
+    assert!(src.plan_files(CONV, wanted.clone()));
+    let asked = |sent: &Sent| -> Vec<FilePlanQuery> {
+        take_queries(sent)
+            .into_iter()
+            .filter_map(|(_, q)| match q {
+                Query::FilePlan(q) => Some(q),
+                _ => None,
+            })
+            .collect()
+    };
+    let text = asked(&sent)[0].caption_text.clone().expect("caption");
+    assert_eq!(text.body, "bold end");
+    assert_eq!(text.ranges.len(), 1);
+    // Not Markdown (what Qt builds): the text as typed.
+    let (mut src, sent) = opened(&store);
+    wanted.markdown = false;
+    wanted.serial = 2;
+    assert!(src.plan_files(CONV, wanted));
+    assert_eq!(
+        asked(&sent)[0].caption_text.clone().expect("caption").body,
+        "**bold** end"
+    );
+    // The long-caption rule counts the parsed body: markers do not count.
+    assert_eq!(src.markdown_body_len(CONV, "**bold** end"), 8);
+    assert_eq!(src.markdown_body_len(CONV, "  "), 0);
+}
+
+#[test]
+fn the_qt_strip_never_asks_for_markdown() {
+    let mut strip = FileStrip::default();
+    strip.add([std::path::PathBuf::from("/t/a.jpg")], false);
+    strip.set_caption(true, Some("x".into()), false);
+    assert!(!strip.plan_request().expect("request").markdown);
+    assert!(strip.set_markdown(true));
+    assert!(strip.plan_request().expect("request").markdown);
 }

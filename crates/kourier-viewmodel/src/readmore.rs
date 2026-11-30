@@ -127,11 +127,15 @@ pub fn render_limited(text: &Text, names: &dyn Names, limit: usize) -> RichText 
     };
     // The shown part links what the whole text links: `foo.de` of `foo.debar` is no address, cut
     // after its `de` or not, and a span ending at the cut is whole (`cut_at` keeps links whole).
-    let urls = richtext::find_urls(&text.body)
+    let all_urls = richtext::find_urls(&text.body);
+    // A link a spoiler covers in part is no link on any part of it, also when the spoiler lies
+    // after the cut: the hrefs are taken from the whole text.
+    let spoiled = richtext::spoiled_hrefs(text, all_urls.clone());
+    let urls = all_urls
         .into_iter()
         .filter(|&(_, end)| end <= cut)
         .collect();
-    let mut rich = richtext::render_with(&truncate(text, cut), names, urls);
+    let mut rich = richtext::render_with(&truncate(text, cut), names, urls, Some(spoiled));
     rich.more = true;
     // How much is left, for the hint in "Read more". Counted the simple way (user decision,
     // 2026-10-08): what stands between spaces and line breaks is a word.
@@ -695,5 +699,28 @@ mod tests {
         state.begin();
         state.end();
         assert!(state.cache.borrow().entries.is_empty());
+    }
+
+    /// A link before the cut whose address a spoiler after the cut also covers is no link in the
+    /// cut part either (the hrefs come from the whole text).
+    #[test]
+    fn receive_readmore_cut_keeps_link_whole_text_drops() {
+        let body = format!("click {} here", "a".repeat(1000));
+        let link = || RangeKind::Link("https://x.example/s".into());
+        let t = text(
+            body,
+            vec![
+                range(0, 5, link()),
+                range(1007, 4, link()),
+                range(1007, 4, RangeKind::Spoiler),
+            ],
+        );
+        let cut = render_limited(&t, &TestNames, INITIAL);
+        assert!(cut.more);
+        assert!(cut.links.is_empty(), "{:?}", cut.links);
+        assert!(!cut.html.contains("<a"), "{}", cut.html);
+        let whole = richtext::render(&t, &TestNames);
+        assert!(whole.links.is_empty());
+        assert!(!whole.html.contains("<a"));
     }
 }

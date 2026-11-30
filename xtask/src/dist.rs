@@ -19,7 +19,8 @@
 //!
 //! 1. Removes what an earlier run left in the output directory ([`clear_outputs`]): every
 //!    `kourier-*.tar.gz`, `SHA256SUMS`, `NOT-READY.txt` and the stage directory, and nothing
-//!    else. This is the first act, before the options are judged.
+//!    else. This is the first act of a run, before the options are judged. `--help` is no run:
+//!    it prints the usage and touches nothing.
 //! 2. Refuses a working tree with changes (`--allow-dirty` lets it through and marks every
 //!    name `-dirty`). The time stamp of everything packed is the commit's time.
 //! 3. Writes `NOT-READY.txt` ([`NotReady`]): blanks the maintainer has to fill, the placeholder
@@ -78,7 +79,7 @@ const BLANK_MARK: &str = concat!("TODO", "(maintainer)");
 
 /// The build directory of `dist`, below the workspace (a link to the hard disk on the
 /// maintainer's machine: a cold release build is 15 GB or more).
-const BUILD_DIR: &str = "target/dist-build";
+pub(crate) const BUILD_DIR: &str = "target/dist-build";
 
 /// The default output directory, below the workspace.
 const DEFAULT_OUT: &str = "target/dist";
@@ -107,7 +108,7 @@ const NAMES_SUMS: &str = "SHA256SUMS.names";
 /// `whatsapp_registration`), and not the scripted
 /// test network (`--fixture`, `--fixture-link`, the "Test network" on the welcome page;
 /// `crates/kourier/Cargo.toml`).
-const BUILD_FEATURE_ARGS: [&str; 3] = [
+pub(crate) const BUILD_FEATURE_ARGS: [&str; 3] = [
     "--no-default-features",
     "--features",
     "signal,whatsapp,threema",
@@ -123,7 +124,7 @@ const STAMP_FILE: &str = "kourier.dist-stamp";
 
 /// What `bin/kourier --fixture` says when the test network is not built in
 /// (`AppError::FixtureUnavailable` in `kourier-app`; a test compares).
-const FIXTURE_REFUSAL: &str = "fixture mode needs a build with the `fake` feature";
+pub(crate) const FIXTURE_REFUSAL: &str = "fixture mode needs a build with the `fake` feature";
 
 /// The hidden flag that makes the binary print which networks a normal start of its profile
 /// would register and list as off, and exit (`kourier-app` `networks_line`; a test compares).
@@ -204,9 +205,11 @@ const USAGE: &str =
   --no-build      pack the binary that target/dist-build holds, if its stamp names this
                   commit and state
   --no-appimage   do not make the AppImage (the default makes one; a release ships both)
+  -h, --help      print this and do nothing else
 
 Without --release the names end in -unreleased. The output directory is emptied of earlier
-archives (kourier-*.tar.gz, kourier-*.AppImage, SHA256SUMS, NOT-READY.txt) first.";
+archives (kourier-*.tar.gz, kourier-*.AppImage, SHA256SUMS, NOT-READY.txt) first, also when
+the run then refuses an option.";
 
 // ---------------------------------------------------------------------------------------
 // Options and names
@@ -233,6 +236,12 @@ pub fn parse_options(args: &[String], cwd: &Path) -> Result<Options> {
     let opts = parse_flags(args, cwd)?;
     opts.check_conflicts()?;
     Ok(opts)
+}
+
+/// Whether the arguments ask for the usage, wherever on the line: the usage is no run, so
+/// [`dist`] looks at this before anything else.
+fn asks_for_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
 }
 
 /// The output directory the arguments name (the last `--out`, else the default), found without
@@ -403,14 +412,14 @@ pub fn workspace_version(cargo_toml: &str) -> Result<String> {
 
 /// The commit being packed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Commit {
-    hash: String,
+pub(crate) struct Commit {
+    pub(crate) hash: String,
     /// Seconds since the epoch: the time stamp of everything packed.
-    time: i64,
+    pub(crate) time: i64,
     /// `YYYY-MM-DD`.
-    date: String,
+    pub(crate) date: String,
     /// `git status --porcelain`, one entry per line.
-    changes: Vec<String>,
+    pub(crate) changes: Vec<String>,
 }
 
 fn git(args: &[&str]) -> Result<String> {
@@ -470,7 +479,7 @@ pub(crate) fn stdout_of(cmd: &mut Command, what: &str) -> Result<String> {
 }
 
 /// `git rev-parse HEAD` and `git status --porcelain` now.
-fn git_state() -> Result<(String, Vec<String>)> {
+pub(crate) fn git_state() -> Result<(String, Vec<String>)> {
     let hash = git(&["rev-parse", "HEAD"])?.trim().to_owned();
     let changes = git(&["status", "--porcelain"])?
         .lines()
@@ -481,7 +490,7 @@ fn git_state() -> Result<(String, Vec<String>)> {
 
 /// Fails when the commit or the changes of the working tree are not the ones `dist` started
 /// with: a binary built while they moved belongs to no commit.
-fn same_state(start: &Commit, hash: &str, changes: &[String]) -> Result<()> {
+pub(crate) fn same_state(start: &Commit, hash: &str, changes: &[String]) -> Result<()> {
     if start.hash != hash {
         bail!(
             "HEAD moved while the binary was built: {} at the start, {} now",
@@ -504,7 +513,7 @@ fn is_commit_hash(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn read_commit() -> Result<Commit> {
+pub(crate) fn read_commit() -> Result<Commit> {
     let info = git(&["log", "-1", "--format=%H%n%ct%n%cs", "HEAD"])?;
     let mut lines = info.lines();
     let hash = lines.next().context("git log: no hash")?.to_owned();
@@ -994,6 +1003,12 @@ pub fn build_env_removals<'a>(vars: impl IntoIterator<Item = &'a str>) -> Vec<St
 
 /// Builds the release binary into [`BUILD_DIR`] and returns the build directory.
 fn build_binary(who: &Who) -> Result<PathBuf> {
+    build_release(who, "kourier", &BUILD_FEATURE_ARGS)
+}
+
+/// Builds package `package` in release mode into [`BUILD_DIR`] with `feature_args`, the paths
+/// mapped away, and returns the build directory (`dist` and `dist-engine` share it).
+pub(crate) fn build_release(who: &Who, package: &str, feature_args: &[&str]) -> Result<PathBuf> {
     let build = root().join(BUILD_DIR);
     std::fs::create_dir_all(&build)
         .with_context(|| format!("create {} (a dangling link?)", build.display()))?;
@@ -1018,11 +1033,11 @@ fn build_binary(who: &Who) -> Result<PathBuf> {
         "--release",
         "--locked",
         "-p",
-        "kourier",
+        package,
         "--target-dir",
     ])
     .arg(&build)
-    .args(BUILD_FEATURE_ARGS)
+    .args(feature_args)
     .arg("--config")
     .arg(plan.rustflags_config())
     .env(
@@ -1044,8 +1059,8 @@ fn build_binary(who: &Who) -> Result<PathBuf> {
     }
     run(
         &format!(
-            "build the release binary with the paths mapped away ({})",
-            build_features()
+            "build the release binary of {package} with the paths mapped away ({})",
+            feature_args.join(" ")
         ),
         &mut cmd,
     )?;
@@ -1265,7 +1280,7 @@ impl std::fmt::Display for Version {
 }
 
 impl Version {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let parts: Option<Vec<u32>> = text.split('.').map(|p| p.parse().ok()).collect();
         parts.filter(|p| !p.is_empty()).map(Self)
     }
@@ -2834,7 +2849,7 @@ pub(crate) fn human(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn minutes(d: Duration) -> String {
+pub(crate) fn minutes(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}m{:02}s", s / 60, s % 60)
 }
@@ -2844,7 +2859,7 @@ fn remove_if_there(path: &Path) {
 }
 
 /// Prints what a scan found, for the terminal.
-fn print_scan(what: &str, scan: &Scan) {
+pub(crate) fn print_scan(what: &str, scan: &Scan) {
     eprintln!(
         "dist: private paths in {what}: {} matches ({}) in {} distinct strings",
         scan.total(),
@@ -2946,6 +2961,10 @@ fn report_findings(findings: &NotReady, release: bool, out: &Path) -> Result<()>
 /// `cargo xtask dist`.
 pub fn dist(args: &[String]) -> Result<()> {
     let started = Instant::now();
+    if asks_for_help(args) {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let cwd = std::env::current_dir()?;
     // The first act: nothing an earlier run left may survive this one, whatever happens to
     // it next (an option that does not go together, a dirty tree, a finding).
@@ -3605,7 +3624,7 @@ fn bundled_libraries_here() -> Result<Vec<BundledLibrary>> {
 
 /// `THIRD-PARTY.html`: `cargo about` for the crates (no network: the notices come from the
 /// sources in cargo's own cache), then the section of the libraries that are no crates.
-fn third_party_notices(dest: &Path) -> Result<()> {
+pub(crate) fn third_party_notices(dest: &Path) -> Result<()> {
     let found = cargo().args(["about", "--version"]).output();
     if !matches!(&found, Ok(o) if o.status.success()) {
         bail!(
@@ -5479,6 +5498,38 @@ Version References:
                 "{bad:?}: {text}"
             );
             assert_eq!(names_in(&out), BYSTANDERS, "{bad:?}");
+        }
+    }
+
+    /// `dist` itself: the usage is no run and touches nothing of an earlier one, wherever the
+    /// question stands on the line and whatever else is on it (`dist --help` once emptied
+    /// `target/dist` on its way to "unknown argument").
+    #[test]
+    fn help_leaves_the_output_alone() {
+        let scratch = Scratch::new("help");
+        let out = scratch.0.join("out");
+        let out_arg = out.to_string_lossy().into_owned();
+        leftovers_and_bystanders(&out);
+        let before = names_in(&out);
+        assert_ne!(before, BYSTANDERS, "there are archives to lose");
+        for help in [
+            vec!["--out", out_arg.as_str(), "--help"],
+            vec!["--out", out_arg.as_str(), "-h"],
+            vec!["--help", "--out", out_arg.as_str()],
+            vec!["--out", out_arg.as_str(), "--release", "--help"],
+            vec![
+                "-h",
+                "--release",
+                "--allow-dirty",
+                "--out",
+                out_arg.as_str(),
+            ],
+            vec!["--out", out_arg.as_str(), "--push", "--help"],
+            // A missing directory: `--help` is not taken for its name.
+            vec!["--out", "--help"],
+        ] {
+            dist(&args(&help)).unwrap_or_else(|e| panic!("{help:?}: {e:#}"));
+            assert_eq!(names_in(&out), before, "{help:?}");
         }
     }
 

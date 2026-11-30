@@ -97,6 +97,28 @@ pub fn message_line(detail: &ConversationDetail, msg: &MessageRow) -> String {
     }
 }
 
+/// Longest preview in a front-end's toast (characters).
+pub const PREVIEW_MAX_CHARS: usize = 120;
+
+/// Who wrote `msg` and a one-line preview of it, as the chat list previews a last message
+/// (`body_summary`), cut to [`PREVIEW_MAX_CHARS`]: the two parts of a notification a front-end
+/// lays out itself. A protected chat names neither. Never logged.
+pub fn notice_parts(detail: &ConversationDetail, msg: &MessageRow) -> (String, String) {
+    if detail.row.protected {
+        return (String::new(), String::new());
+    }
+    let author = author_name(msg).unwrap_or_default();
+    let mut names = NameMap::new();
+    if let (Some(a), Some(name)) = (&msg.author, author_name(msg)) {
+        names.insert(a.clone(), name);
+    }
+    let text = match &msg.deleted {
+        Some(d) => deleted_text(d, msg.author.is_none(), msg.author.as_ref()),
+        None => body_summary(&msg.body, &names).text,
+    };
+    (author, clip(&single_line(&text), PREVIEW_MAX_CHARS))
+}
+
 /// The texts of `msg` in `detail`'s chat for the filters on the notification path: the SAME
 /// function as the timeline's marks ([`crate::filter_marks::filter_texts`]) does the sender
 /// (no "~") and the text (mentions as `@Name`, the whole text). A deleted or view-once message
@@ -506,5 +528,32 @@ mod tests {
         assert_eq!(account_label(&a), "Work");
         a.display_name = None;
         assert_eq!(account_label(&a), "Signal");
+    }
+
+    #[test]
+    fn notice_parts_name_the_author_and_cut_the_preview() {
+        let d = detail(ConvKind::Group);
+        let (author, preview) = notice_parts(
+            &d,
+            &msg(
+                Body::Text(Text::plain("see you at 8")),
+                Some("Ari Kask"),
+                false,
+            ),
+        );
+        assert_eq!(author, "Ari Kask");
+        assert_eq!(preview, "see you at 8");
+        let long = Body::Text(Text::plain("word ".repeat(100)));
+        let (_, preview) = notice_parts(&d, &msg(long, Some("Ari"), false));
+        assert!(preview.chars().count() <= PREVIEW_MAX_CHARS + 1 && preview.ends_with('…'));
+        let mut protected = detail(ConvKind::Direct);
+        protected.row.protected = true;
+        assert_eq!(
+            notice_parts(
+                &protected,
+                &msg(Body::Text(Text::plain("secret")), Some("Ari"), false)
+            ),
+            (String::new(), String::new())
+        );
     }
 }

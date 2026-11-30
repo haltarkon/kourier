@@ -56,9 +56,9 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use kourier_app::facade::{
     OriginKind, Query, QueryData, RequestId, TimelineAnchor, TimelineQuery, UiCommand, UiEvent,
 };
+use kourier_app::picture::{Codec, Image, resolve};
 use kourier_app::{App, AppHandle, FixtureOptions, Launch, StartOptions};
 use kourier_model::{AttachmentId, Body, ConversationId};
-use kourier_qt::media::{Codec, Image, resolve};
 use kourier_qt::{UiContext, UiOptions};
 use kourier_viewmodel::media_layout::{TOTAL_HARD, album_rows, tile_aspect};
 

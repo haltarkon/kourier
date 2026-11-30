@@ -36,6 +36,7 @@ mod location;
 mod mime;
 mod movie;
 mod movie_clean;
+mod preview;
 mod sample;
 mod scale;
 mod strip;
@@ -52,9 +53,13 @@ pub use location::{
 };
 pub use mime::{extension_for_mime, mime_from_extension, sniff_mime};
 pub use movie_clean::{CleanedMovie, MoviePlan, NotCleanable, plan_movie_clean};
+pub use preview::{
+    MAX_KEPT_ANIMATION, MAX_PREVIEW_ALPHA_PIXELS, MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE,
+    MAX_PREVIEW_PIXELS, Preview, kept_animation, preview, rgba_png,
+};
 pub use sample::{
-    SAMPLE_CANARY, SampleClip, SampleFormat, SampleLocated, sample_clip, sample_image,
-    sample_located,
+    SAMPLE_CANARY, SampleClip, SampleFormat, SampleLocated, sample_animated_gif, sample_clip,
+    sample_image, sample_located,
 };
 pub use scale::{MIN_DIMENSIONS, SCALABLE_DIMENSIONS, ScaleLevel, scale_to_level};
 pub use strip::{Stripped, is_animated, strip_metadata};

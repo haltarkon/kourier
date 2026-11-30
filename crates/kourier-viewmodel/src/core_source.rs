@@ -98,6 +98,9 @@ pub const MODEL_COPY: u32 = 19;
 /// Query model id of Save as Markdown of the selection (its own, so Copy as Text and it never cancel
 /// each other's answers).
 pub const MODEL_MARKDOWN: u32 = 24;
+/// Query model id of the read that settles whether a message of another chat still uploads
+/// ([`CoreSource::uploading`]).
+pub const MODEL_UPLOADING: u32 = 25;
 /// Query model id of the saved RegExp filters (after `MODEL_SEARCH` 20).
 pub const MODEL_FILTERS: u32 = 21;
 pub use media_slots::MODEL_CHAT_MEDIA;
@@ -132,6 +135,7 @@ const _: () = {
         MODEL_EXPORT,
         MODEL_FORWARD,
         MODEL_MARKDOWN,
+        MODEL_UPLOADING,
     ];
     let mut i = 0;
     while i < ids.len() {
@@ -897,6 +901,9 @@ pub struct CoreSource {
     filter_refusal: Option<crate::filters::FilterNote>,
     /// The marks of the open chat's rows (R3), per message; see [`MarkCache`].
     marks: std::cell::RefCell<MarkCache>,
+    /// The last Markdown edits offered (X3), several of one message too, newest last; see
+    /// [`markdown_io::Prefill`].
+    prefills: std::cell::RefCell<VecDeque<markdown_io::Prefill>>,
     focused: bool,
     chat_visible: bool,
     presence_sent: Option<(bool, Option<ConversationId>, Vec<ConversationId>)>,
@@ -930,6 +937,16 @@ pub struct CoreSource {
     /// attempt runs, dropped for a message when its uploads are over. The rings and the line
     /// "Uploading 45% · 12 of 30 MB" are built from it.
     uploads: HashMap<AttachmentId, UploadBytes>,
+    /// Own messages, in ANY chat, whose files are being prepared or uploaded now (from
+    /// `Progress::Transmit` and `Progress::Upload`, which reach every source). Only the restart
+    /// question reads it: what the open timeline shows is `uploads` and `send_phases`, which
+    /// stay the open chat's.
+    uploading: HashSet<MessageId>,
+    /// The reads in flight that settle whether messages of `uploading` still send (by
+    /// generation): a stopped or failed upload never gets a final report, its message row
+    /// changing is the sign.
+    uploading_asks: HashMap<u64, (ConversationId, Vec<MessageId>)>,
+    uploading_generation: u64,
     /// The message and the text of the note "Already sent" (the X came too late), while it is
     /// the composer's notice: its Delete for Everyone acts on that message.
     too_late: Option<(MessageId, String)>,
@@ -957,8 +974,12 @@ pub struct CoreSource {
     /// takes them back (several can wait: a send that went out again without the refused
     /// files may be refused once more before the composer looked).
     refused_files: VecDeque<RefusedSend>,
-    /// The id of the next `SendFiles` (the core echoes it in everything about that send).
+    /// The count of the requests this source made (the core echoes the id in everything about a
+    /// send, a forward or an export): the last id is `request_origin + next_request`.
     next_request: u64,
+    /// What every id of this source starts from ([`CoreSource::set_request_origin`]); 0 for a
+    /// source that has no neighbours (Qt).
+    request_origin: u64,
     /// The `SendFiles` requests the core has not answered yet, by their id.
     preparing: HashMap<RequestId, Preparing>,
     /// Requests that ended, until the composer takes them.
@@ -1206,6 +1227,7 @@ impl CoreSource {
             window: Window::default(),
             read_more: ReadMore::default(),
             marks: std::cell::RefCell::default(),
+            prefills: std::cell::RefCell::default(),
             unread_from: None,
             flags_deadline: None,
             names: NameMap::new(),
@@ -1237,6 +1259,9 @@ impl CoreSource {
             last_tick: None,
             downloads: HashMap::new(),
             send_phases: HashMap::new(),
+            uploading: HashSet::new(),
+            uploading_asks: HashMap::new(),
+            uploading_generation: 0,
             uploads: HashMap::new(),
             too_late: None,
             media_answers: Vec::new(),
@@ -1250,6 +1275,7 @@ impl CoreSource {
             save_answers: Vec::new(),
             refused_files: VecDeque::new(),
             next_request: 0,
+            request_origin: 0,
             preparing: HashMap::new(),
             finished: Vec::new(),
             plan_q: QueryTracker::new(MODEL_FILE_PLAN),
@@ -1313,6 +1339,72 @@ impl CoreSource {
             shown_all: false,
             pane_epoch: 0,
         }
+    }
+
+    /// Gives this source's request ids their own range: every id is `origin + n`, n counting
+    /// from 1. Sources that share one core must have origins at least 2^40 apart, and an origin
+    /// that never repeats in the engine's life (a slot's generation shifted by 40), so that an
+    /// answer to one source's request never meets another's. Set before the first request
+    /// (a later call is ignored, ids already made stay valid).
+    pub fn set_request_origin(&mut self, origin: u64) {
+        if self.next_request == 0 {
+            self.request_origin = origin;
+        }
+    }
+
+    /// The work the quit question names: a pushed history, a history transfer, the update after
+    /// a link. Uploads are not in it (Qt's quit dialog stays as it is; see
+    /// [`Self::restart_question`]).
+    fn running_work(&self) -> Option<QuitWork> {
+        // A pushed history first: it is the only work that quitting can lose (the phone sends
+        // it once), so its words must not be hidden behind those of an import that goes on at
+        // the next start. It is the banner's own condition (`fill_view`): a batch came in the
+        // last five minutes and a chat still has more; so nothing is asked in the seconds
+        // after a link before the first batch, after the push ended, or for a down account.
+        if self.visible_accounts().any(|a| self.fill_view(a).is_some()) {
+            Some(QuitWork::History)
+        } else if self.visible_accounts().any(|a| self.transfer_runs(a)) {
+            Some(QuitWork::Import)
+        } else if self
+            .visible_accounts()
+            .any(|a| !self.logged_out(a.id) && self.transfers.updating(a.id).is_some())
+        {
+            Some(QuitWork::Update)
+        } else {
+            None
+        }
+    }
+
+    /// This source has `SendFiles` requests the core has not answered: it alone routes their
+    /// refusals and resends, so its slot must outlive its last tab.
+    pub fn has_preparing(&self) -> bool {
+        !self.preparing.is_empty()
+    }
+
+    /// Files are being prepared by this source, or own messages of any chat upload their files.
+    pub fn sending_files(&self) -> bool {
+        !self.preparing.is_empty() || !self.uploading.is_empty()
+    }
+
+    /// The question before the application RESTARTS (the engine's `login.accept`): the work
+    /// [`UiSource::quit_question`] names, and then [`QuitWork::Upload`]. `None`: nothing runs.
+    /// `quit_question` itself does not know uploads.
+    pub fn restart_question(&self) -> Option<AbandonQuestion> {
+        let work = self
+            .running_work()
+            .or_else(|| self.sending_files().then_some(QuitWork::Upload))?;
+        Some(crate::transfer::restart_question(quit_question(work)))
+    }
+
+    /// The next request id of this source.
+    fn new_request(&mut self) -> RequestId {
+        self.next_request += 1;
+        RequestId(self.request_origin + self.next_request)
+    }
+
+    /// This source made `request` (an answer about any other id is another source's).
+    fn issued(&self, request: RequestId) -> bool {
+        request.0 > self.request_origin && request.0 - self.request_origin <= self.next_request
     }
 
     /// Shows avatars: rows get URLs from `urls` (by default they have none).
@@ -2080,6 +2172,7 @@ impl CoreSource {
                     ch.copy = true;
                 }
             }
+            MODEL_UPLOADING => self.on_uploading_read(token.generation, result),
             MODEL_MARKDOWN => {
                 if let Some((generation, conv, ids)) = self.markdown_asked.take() {
                     if generation != token.generation {
@@ -2252,10 +2345,13 @@ impl CoreSource {
             caption: request.caption,
             // Only a caption longer than one message is handed over: its text then decides
             // how many messages it becomes. (`outgoing_text` is what a send would make of it.)
-            caption_text: request
-                .caption_text
-                .as_deref()
-                .and_then(crate::composer::outgoing_text),
+            caption_text: request.caption_text.as_deref().and_then(|t| {
+                if request.markdown {
+                    crate::markdown_in::parse(t, self.allow_of(*conv))
+                } else {
+                    crate::composer::outgoing_text(t)
+                }
+            }),
             reply: request.reply,
         };
         self.plan_sent.insert(token.generation, request.serial);
@@ -2459,8 +2555,7 @@ impl CoreSource {
         caption: Option<Text>,
         reply_to: Option<MessageId>,
     ) -> Option<RequestId> {
-        self.next_request += 1;
-        let request = RequestId(self.next_request);
+        let request = self.new_request();
         let files = paths.len();
         if !self.send(UiCommand::SendFiles {
             conv,
@@ -2487,6 +2582,9 @@ impl CoreSource {
 
     /// The core answered `request`: it is no longer in preparation. Returns whether it was.
     fn end_preparing(&mut self, request: RequestId, outcome: SendOutcome) -> bool {
+        if !self.issued(request) {
+            return false;
+        }
         let Some(sending) = self.preparing.remove(&request) else {
             return false;
         };
@@ -2500,6 +2598,9 @@ impl CoreSource {
 
     /// The core copied `done` of the files of `request`. Returns whether the count changed.
     fn on_import_progress(&mut self, request: RequestId, done: u32) -> bool {
+        if !self.issued(request) {
+            return false;
+        }
         let Some(sending) = self.preparing.get_mut(&request) else {
             return false;
         };
@@ -2652,6 +2753,20 @@ impl CoreSource {
                 .map(|r| r.id)
                 .collect();
             self.send_phases.retain(|id, _| running.contains(id));
+        }
+        // A message of the open window that is no longer on its way is not uploading (the
+        // other chats' messages leave the set with their final report).
+        if !self.uploading.is_empty() {
+            let over: Vec<MessageId> = self
+                .window
+                .rows
+                .iter()
+                .filter(|r| r.outbox.as_ref().is_none_or(|o| !o.in_flight))
+                .map(|r| r.id)
+                .collect();
+            for id in over {
+                self.uploading.remove(&id);
+            }
         }
         // Upload bytes too: the next attempt reports its own.
         if !self.uploads.is_empty() {
@@ -3397,6 +3512,11 @@ impl CoreSource {
     /// ones return to the composer, each with its reason: one file the network cannot carry
     /// never holds the others back. Otherwise the whole request returns.
     fn on_files_refused(&mut self, refused: &RefusedFiles, failure: Failure) -> Changes {
+        // A refusal of another source's request (sources of one core hear each other's
+        // answers) changes nothing here and never sends anything again.
+        if !self.issued(refused.request) {
+            return Changes::default();
+        }
         let conv = self.survivor(refused.conv);
         let paths = refused.paths.expose();
         self.end_preparing(refused.request, SendOutcome::Refused);
@@ -5059,6 +5179,72 @@ impl CoreSource {
         }
     }
 
+    /// Messages of `conv` changed. Those this source counts as uploading and that no open
+    /// window watches are read again: a message whose send was stopped (the X) or failed has no
+    /// final report, so its row leaving the outbox is what ends it ([`MODEL_UPLOADING`]).
+    fn ask_if_uploading(&mut self, conv: ConversationId, ids: &[MessageId]) {
+        if self.open == Some(conv) || self.uploading.is_empty() {
+            return;
+        }
+        let mine: Vec<MessageId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.uploading.contains(id))
+            .collect();
+        if mine.is_empty() {
+            return;
+        }
+        self.uploading_generation += 1;
+        let generation = self.uploading_generation;
+        self.uploading_asks.insert(generation, (conv, mine.clone()));
+        self.send(UiCommand::Query {
+            token: QueryToken {
+                model: MODEL_UPLOADING,
+                generation,
+            },
+            query: Query::MessagesByIds { conv, ids: mine },
+        });
+    }
+
+    /// The answer of [`Self::ask_if_uploading`]: what is no longer on its way leaves the set.
+    fn on_uploading_read(
+        &mut self,
+        generation: u64,
+        result: &Result<QueryData, std::sync::Arc<kourier_core::facade::CoreError>>,
+    ) {
+        let Some((conv, asked)) = self.uploading_asks.remove(&generation) else {
+            return;
+        };
+        let Ok(QueryData::MessagesByIds(page)) = result else {
+            return;
+        };
+        if page.conv != conv {
+            return;
+        }
+        for id in asked {
+            let on_its_way = page
+                .rows
+                .iter()
+                .find(|r| r.id == id)
+                .is_some_and(|r| r.outbox.as_ref().is_some_and(|o| o.in_flight));
+            if !on_its_way {
+                self.uploading.remove(&id);
+            }
+        }
+    }
+
+    /// Keeps the set of messages that upload in any chat ([`Self::uploading`]).
+    fn note_uploading(&mut self, message: MessageId, progress: f32, phase: Option<SendPhase>) {
+        match phase {
+            Some(SendPhase::Preparing | SendPhase::Uploading) if progress < 1.0 => {
+                self.uploading.insert(message);
+            }
+            _ => {
+                self.uploading.remove(&message);
+            }
+        }
+    }
+
     fn on_uploads_over(
         &mut self,
         message: MessageId,
@@ -5701,6 +5887,7 @@ impl CoreSource {
                 name: b.name,
                 dir: b.dir,
                 failure: b.failure,
+                asked: None,
             }));
         }
     }
@@ -5735,16 +5922,20 @@ impl CoreSource {
         match (what, result) {
             (SaveAsk::Suggest(attachment), Some(facts)) => {
                 let name = self.save_name(facts);
-                self.save_answers
-                    .push(SaveAnswer::Suggested { attachment, name });
+                self.save_answers.push(SaveAnswer::Suggested {
+                    attachment,
+                    name,
+                    size: facts.size,
+                });
             }
-            (SaveAsk::Suggest(_), None) => {
+            (SaveAsk::Suggest(attachment), None) => {
                 self.save_answers.push(SaveAnswer::Done(SaveOutcome {
                     saved: 0,
                     failed: 1,
                     name: String::new(),
                     dir: std::path::PathBuf::new(),
                     failure: Some(SaveFailure::Gone),
+                    asked: Some(attachment),
                 }));
             }
             (SaveAsk::Name { batch, attachment }, Some(facts)) => {
@@ -6078,45 +6269,7 @@ impl UiSource for CoreSource {
         reply_to: Option<MessageId>,
     ) -> Result<Option<MessageId>, SourceError> {
         let text = crate::composer::outgoing_text(text).ok_or(SourceError::Empty)?;
-        if self.typing_sent.is_some_and(|(c, _)| c == id) {
-            self.typing_sent = None;
-            self.send(UiCommand::SetTyping {
-                conv: id,
-                on: false,
-            });
-        }
-        if self.drafts.remove(&id).is_some() {
-            self.send(UiCommand::SaveDraft {
-                conv: id,
-                draft: None,
-            });
-        }
-        let raw = text.body.clone();
-        if !self.send(UiCommand::SendText {
-            conv: id,
-            text,
-            reply_to,
-        }) {
-            return Err(SourceError::Unavailable);
-        }
-        let after =
-            (self.open == Some(id) && self.window.loaded && !self.window.has_newer).then(|| {
-                self.window
-                    .rows
-                    .iter()
-                    .map(|r| r.id)
-                    .max()
-                    .unwrap_or(MessageId(0))
-            });
-        self.last_sent = Some(LastSent {
-            conv: id,
-            text: raw,
-            reply: reply_to,
-            after,
-        });
-        self.notice.clear();
-        self.answered(id);
-        Ok(None)
+        self.send_prepared(id, text, reply_to)
     }
 
     fn send_files(
@@ -6128,32 +6281,8 @@ impl UiSource for CoreSource {
         caption: &str,
         reply_to: Option<MessageId>,
     ) -> Result<u64, SourceError> {
-        if paths.is_empty() {
-            return Err(SourceError::Empty);
-        }
-        let id = self.survivor(id);
-        if self.typing_sent.is_some_and(|(c, _)| c == id) {
-            self.typing_sent = None;
-            self.send(UiCommand::SetTyping {
-                conv: id,
-                on: false,
-            });
-        }
-        if self.drafts.remove(&id).is_some() {
-            self.send(UiCommand::SaveDraft {
-                conv: id,
-                draft: None,
-            });
-        }
         let caption_text = crate::composer::outgoing_text(caption);
-        let Some(request) =
-            self.send_files_request(id, paths, as_file, with_location, caption_text, reply_to)
-        else {
-            return Err(SourceError::Unavailable);
-        };
-        self.notice.clear();
-        self.answered(id);
-        Ok(request.0)
+        self.send_files_with(id, paths, as_file, with_location, caption_text, reply_to)
     }
 
     fn take_refused_files(&mut self) -> Option<RefusedSend> {
@@ -6742,6 +6871,7 @@ impl UiSource for CoreSource {
             message,
             text: form.text().trim_end().to_owned(),
             caption,
+            offer: 0,
         })
     }
 
@@ -7676,6 +7806,9 @@ impl UiSource for CoreSource {
                 }
             }
             UiEvent::MessagesChanged { conv, .. } | UiEvent::TimelineInvalidated { conv } => {
+                if let UiEvent::MessagesChanged { ids, .. } = event {
+                    self.ask_if_uploading(*conv, ids);
+                }
                 if self.open == Some(*conv) {
                     self.reload_timeline();
                     self.refresh_revisions();
@@ -7804,6 +7937,7 @@ impl UiSource for CoreSource {
                 progress,
                 phase,
             }) => {
+                self.note_uploading(*message, *progress, *phase);
                 let mut ch = self.on_send_phase(*message, *phase);
                 ch.merge(self.on_uploads_over(*message, *progress, *phase));
                 ch
@@ -7813,7 +7947,12 @@ impl UiSource for CoreSource {
                 attachment,
                 done,
                 total,
-            }) => self.on_upload_progress(*message, *attachment, *done, *total),
+            }) => {
+                if *total > 0 {
+                    self.uploading.insert(*message);
+                }
+                self.on_upload_progress(*message, *attachment, *done, *total)
+            }
             UiEvent::Progress(Progress::Download {
                 attachment,
                 done,
@@ -8107,24 +8246,7 @@ impl UiSource for CoreSource {
     }
 
     fn quit_question(&self) -> Option<AbandonQuestion> {
-        // A pushed history first: it is the only work that quitting can lose (the phone sends
-        // it once), so its words must not be hidden behind those of an import that goes on at
-        // the next start. It is the banner's own condition (`fill_view`): a batch came in the
-        // last five minutes and a chat still has more; so nothing is asked in the seconds
-        // after a link before the first batch, after the push ended, or for a down account.
-        let work = if self.visible_accounts().any(|a| self.fill_view(a).is_some()) {
-            QuitWork::History
-        } else if self.visible_accounts().any(|a| self.transfer_runs(a)) {
-            QuitWork::Import
-        } else if self
-            .visible_accounts()
-            .any(|a| !self.logged_out(a.id) && self.transfers.updating(a.id).is_some())
-        {
-            QuitWork::Update
-        } else {
-            return None;
-        };
-        Some(quit_question(work))
+        self.running_work().map(quit_question)
     }
 
     fn cancel_login(&mut self) {
@@ -8370,6 +8492,7 @@ mod exporting;
 pub use exporting::MODEL_EXPORT;
 
 mod forwarding;
+mod markdown_io;
 pub use forwarding::MODEL_FORWARD;
 
 #[cfg(test)]

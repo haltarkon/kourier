@@ -2156,20 +2156,36 @@ pub(crate) fn save_facts(
     conn: &Connection,
     id: AttachmentId,
 ) -> Result<Option<crate::facade::SaveFacts>> {
-    type Raw = (i64, String, i64, i64, Option<String>, Option<String>);
+    type Raw = (
+        i64,
+        String,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    );
     let raw: Option<Raw> = conn
         .prepare_cached(
             "SELECT m.account_id, m.net_author, m.sent_at,
                     (SELECT COUNT(*) FROM attachments b WHERE b.message_id = a.message_id AND b.idx <= a.idx),
-                    a.file_name, a.mime
+                    a.file_name, a.mime, a.size
              FROM attachments a JOIN messages m ON m.id = a.message_id
              WHERE a.id = ?1 AND m.expiry_hidden = 0 AND m.view_once = 0 AND m.deleted IS NULL",
         )?
         .query_row([id.0], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
         })
         .optional()?;
-    let Some((account, author, sent_at, position, file_name, mime)) = raw else {
+    let Some((account, author, sent_at, position, file_name, mime, size)) = raw else {
         return Ok(None);
     };
     Ok(Some(crate::facade::SaveFacts {
@@ -2184,6 +2200,7 @@ pub(crate) fn save_facts(
         file_name,
         mime,
         sniffed: None,
+        size: size.and_then(|s| u64::try_from(s).ok()),
     }))
 }
 

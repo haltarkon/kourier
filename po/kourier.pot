@@ -11,6 +11,36 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+#: crates/kourier-engine/src/convert.rs
+#, kde-format
+msgctxt "@info:status a message text the editor cannot show"
+msgid "This message could not be shown."
+msgstr ""
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This reaction is not possible here."
+msgstr ""
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "The reaction could not be sent."
+msgstr ""
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This message can no longer be deleted for everyone."
+msgstr ""
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This message cannot be deleted."
+msgstr ""
+
 #: crates/kourier-qt/qml/AccountsDrawer.qml
 #, kde-format
 msgctxt "@info:tooltip"
@@ -269,12 +299,14 @@ msgid "Markdown"
 msgstr ""
 
 #: crates/kourier-qt/qml/MainWindow.qml
+#: crates/kourier-viewmodel/src/transfer.rs
 #, kde-format
 msgctxt "@title:window question before the application restarts while work runs"
 msgid "Restart Kourier?"
 msgstr ""
 
 #: crates/kourier-qt/qml/MainWindow.qml
+#: crates/kourier-viewmodel/src/transfer.rs
 #, kde-format
 msgctxt "@action:button restart the application"
 msgid "Restart"
@@ -296,30 +328,35 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Your phone did not answer. Open Signal on your phone and try again."
 msgstr ""
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Your phone no longer has this message."
 msgstr ""
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not on your phone either."
 msgstr ""
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "No answer from your phone"
 msgstr ""
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not on your phone"
@@ -1813,6 +1850,7 @@ msgstr ""
 #: crates/kourier-qt/qml/dialogs/ImageViewer.qml
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Asking your phone…"
@@ -3504,42 +3542,49 @@ msgid "Privacy"
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@label:listbox"
 msgid "Files with location data"
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "Files Kourier cannot clean are sent with their location, without a question."
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "Files Kourier cannot clean stay in the list; everything else is sent."
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged."
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Always send"
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Ask each time"
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Never send"
@@ -4263,6 +4308,7 @@ msgstr ""
 
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "No longer available"
@@ -4270,6 +4316,7 @@ msgstr ""
 
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not available on this device"
@@ -4294,6 +4341,7 @@ msgid "download failed"
 msgstr ""
 
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Download failed"
@@ -4400,26 +4448,6 @@ msgstr ""
 msgctxt "@info:status"
 msgid "Linking again could not be started."
 msgstr ""
-
-#: crates/kourier-qt/src/controllers.rs
-#, kde-format
-msgctxt "@item:intext name of a file made from a pasted picture"
-msgid "Pasted image"
-msgstr ""
-
-#: crates/kourier-qt/src/controllers.rs crates/kourier-viewmodel/src/files.rs
-#, kde-format
-msgctxt "@item:intext name of a folder without a name"
-msgid "Folder"
-msgstr ""
-
-#: crates/kourier-qt/src/controllers.rs
-#, kde-format
-msgctxt "@info:status after files were dropped, %1 how many items"
-msgid "%1 dropped item is not a file on this computer and was left out."
-msgid_plural "%1 dropped items are not files on this computer and were left out."
-msgstr[0] ""
-msgstr[1] ""
 
 #: crates/kourier-qt/src/controllers.rs
 #: crates/kourier-viewmodel/src/core_source.rs
@@ -5013,6 +5041,7 @@ msgid "The files could not be sent."
 msgstr ""
 
 #: crates/kourier-viewmodel/src/core_source.rs
+#: crates/kourier-viewmodel/src/core_source/markdown_io.rs
 #, kde-format
 msgctxt "@info:status"
 msgid "This message can no longer be edited."
@@ -5058,30 +5087,6 @@ msgstr ""
 #, kde-format
 msgctxt "@info:status"
 msgid "This message is being sent. Delete it once it is."
-msgstr ""
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This message can no longer be deleted for everyone."
-msgstr ""
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This message cannot be deleted."
-msgstr ""
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "The reaction could not be sent."
-msgstr ""
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This reaction is not possible here."
 msgstr ""
 
 #: crates/kourier-viewmodel/src/core_source.rs
@@ -5771,6 +5776,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/kourier-viewmodel/src/files.rs
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@item:intext name of a folder without a name"
+msgid "Folder"
+msgstr ""
+
+#: crates/kourier-viewmodel/src/files.rs
 #, kde-format
 msgctxt "@info:status a folder in the composer's list, %1 how many files"
 msgid "%1 file"
@@ -5967,6 +5979,20 @@ msgstr ""
 msgctxt "@info:status notice after a send that left files behind in another chat, %1 how many files"
 msgid "%1 file for another chat could not be sent and waits there. The others are on their way."
 msgid_plural "%1 files for another chat could not be sent and wait there. The others are on their way."
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@item:intext name of a file made from a pasted picture"
+msgid "Pasted image"
+msgstr ""
+
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@info:status after files were dropped, %1 how many items"
+msgid "%1 dropped item is not a file on this computer and was left out."
+msgid_plural "%1 dropped items are not files on this computer and were left out."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -9777,6 +9803,12 @@ msgstr ""
 #, kde-format
 msgctxt "@info question before the application quits while a message history is transferred"
 msgid "Kourier is still importing your message history. It goes on at the next start."
+msgstr ""
+
+#: crates/kourier-viewmodel/src/transfer.rs
+#, kde-format
+msgctxt "@info question before the application restarts while files are prepared or sent"
+msgid "Kourier is still preparing or sending your files. Restarting now interrupts that."
 msgstr ""
 
 #: crates/kourier-viewmodel/src/transfer.rs

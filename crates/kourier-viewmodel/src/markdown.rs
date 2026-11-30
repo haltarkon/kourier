@@ -7,7 +7,7 @@
 //! worst a failure can give is a stray `*` or a wrong style, never a link or HTML.
 //!
 //! The writer works line by line, in two passes: tokens, then the string. The rules, which no parser
-//! in the program checks (`pulldown-cmark` is a dev-dependency, the oracle of the tests):
+//! in the program checks (`pulldown-cmark` reads the composer's Markdown in `markdown_in`, and is the oracle of the tests):
 //!
 //! - W1 Order. A link is outermost. Among `**`, `*`, `~~` and `||` the style that ends later is outer
 //!   (tie: `||`, bold, italic, strike: a `||` beside a word needs no reference, a `**` does). Code

@@ -509,6 +509,12 @@ fn open_at(dir: &impl AsRawFd, name: &OsStr, flags: libc::c_int) -> io::Result<O
 /// outside the folder that `top` is can be reached. `None`: not there (any more), a link on
 /// the way, or no regular file.
 fn open_below(top: &File, below: &Path) -> Option<File> {
+    walk_below(top, below, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+/// [`open_below`] with the flags of the middle components: a walk from `/` takes
+/// `O_PATH | O_DIRECTORY` (a directory that can be searched but not read still leads down).
+fn walk_below(top: &File, below: &Path, middle: libc::c_int) -> Option<File> {
     let mut parts = below.components().peekable();
     let mut dir: Option<OwnedFd> = None;
     while let Some(part) = parts.next() {
@@ -520,7 +526,7 @@ fn open_below(top: &File, below: &Path) -> Option<File> {
             // (`O_NONBLOCK`: a pipe that took the file's place does not hold the open up.)
             libc::O_RDONLY | libc::O_NONBLOCK
         } else {
-            libc::O_RDONLY | libc::O_DIRECTORY
+            middle
         };
         let next = match &dir {
             Some(dir) => open_at(dir, name, flags),
@@ -534,6 +540,21 @@ fn open_below(top: &File, below: &Path) -> Option<File> {
         dir = Some(next);
     }
     None
+}
+
+/// Opens the regular file at `path`, an absolute path with no link on it (a canonical one),
+/// going down from `/` descriptor by descriptor without following a link at any component
+/// (what [`open_below`] does below a folder). `None`: not there, a link on the way, or not
+/// a regular file; a pipe or a device never holds the open up.
+pub fn open_regular_below_root(path: &Path) -> Option<File> {
+    let top = File::open("/").ok()?;
+    // (`openat` on an `O_PATH` directory descriptor works: a middle directory needs only the
+    // search bit, as a plain `open` of the whole path would.)
+    walk_below(
+        &top,
+        path.strip_prefix("/").ok()?,
+        libc::O_PATH | libc::O_DIRECTORY,
+    )
 }
 
 /// Packs the files of `root` into a new archive at `dest` (which must not exist; it is made

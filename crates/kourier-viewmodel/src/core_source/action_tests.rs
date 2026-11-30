@@ -348,6 +348,102 @@ fn an_edit_sends_the_new_text_once_it_differs() {
     }
 }
 
+// roundtrip-edit-same-check-is-order-sensitive, E1: saving what was offered sends nothing, even
+// when the offer could not say a range of the message.
+#[test]
+fn saving_the_markdown_prefill_unchanged_sends_no_edit() {
+    use kourier_model::{RangeKind, TextRange};
+    let original = Text {
+        body: "abcdef".to_owned(),
+        // Inside a word: the Markdown cannot say it.
+        ranges: vec![TextRange {
+            start: 2,
+            len: 2,
+            kind: RangeKind::Bold,
+        }],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "abcdef");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &target.text, Some(target.offer)),
+        Ok(false)
+    );
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "abcdef \n", Some(target.offer)),
+        Ok(false)
+    );
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+    // A real change is sent.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "abcdeX", Some(target.offer)),
+        Ok(true)
+    );
+    assert_eq!(commands(&sent).len(), 1);
+}
+
+// Round 4: write-name-change-between-prefill-and-save. A name that changes while the edit is
+// open (a profile arrives) neither sends the prefill back nor loses the mention.
+#[test]
+fn write_name_change_between_prefill_and_save() {
+    use kourier_model::text::MENTION_PLACEHOLDER;
+    use kourier_model::{RangeKind, TextRange, UserId};
+    let ari = UserId::from_parts("signal", "u1").expect("an id");
+    let mention = TextRange {
+        start: 3,
+        len: 3,
+        kind: RangeKind::Mention(ari.clone()),
+    };
+    let original = Text {
+        body: format!("hi {MENTION_PLACEHOLDER}"),
+        ranges: vec![mention.clone()],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    src.names.insert(ari.clone(), "Ari");
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "hi @Ari");
+    src.names.insert(ari.clone(), "Arik");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &target.text, Some(target.offer)),
+        Ok(false)
+    );
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+    // A change beside the name keeps the mention the prefill showed.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "hi @Ari!", Some(target.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => {
+            assert_eq!(text.body, format!("hi {MENTION_PLACEHOLDER}!"));
+            assert_eq!(text.ranges, vec![mention]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// write-edit-e1-trim-drops-leading-whitespace-change, robust-e1-trim-hides-leading-whitespace-edit:
+// leading white space is content: adding some is an edit.
+#[test]
+fn a_markdown_edit_that_only_adds_leading_white_space_is_sent() {
+    let (mut src, sent) = opened(&store(6));
+    commands(&sent);
+    assert_eq!(src.edit_markdown(CONV, id(6), "1:6", None), Ok(false));
+    assert_eq!(src.edit_markdown(CONV, id(6), "1:6  \n", None), Ok(false));
+    assert!(commands(&sent).is_empty());
+    assert_eq!(src.edit_markdown(CONV, id(6), "  1:6", None), Ok(true));
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => assert_eq!(text.body, "  1:6"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn an_edit_keeps_the_formatting_and_mentions_it_did_not_touch() {
     use kourier_model::text::MENTION_PLACEHOLDER as P;
@@ -2444,4 +2540,608 @@ fn the_forward_mark_is_the_cores_answer() {
     assert!(a != b);
     assert_eq!(ForwardMark::Many.as_str(), "many");
     assert_eq!(ForwardMark::None.as_str(), "");
+}
+
+// ---- Round 5 findings (X3): saving a Markdown edit as it was offered.
+
+// A second offer of one message (another window on the shared engine, or the edit opened again)
+// keeps the first: saving the first unchanged sends nothing.
+#[test]
+fn edit_edit_second_offer_replaces_first() {
+    use kourier_model::text::MENTION_PLACEHOLDER;
+    use kourier_model::{RangeKind, TextRange, UserId};
+    let ari = UserId::from_parts("signal", "u1").expect("an id");
+    let mention = TextRange {
+        start: 3,
+        len: 3,
+        kind: RangeKind::Mention(ari.clone()),
+    };
+    let original = Text {
+        body: format!("hi {MENTION_PLACEHOLDER}"),
+        ranges: vec![mention.clone()],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    src.names.insert(ari.clone(), "Ari");
+    let first = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(first.text, "hi @Ari");
+    src.names.insert(ari.clone(), "Arik");
+    let second = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(second.text, "hi @Arik");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &first.text, Some(first.offer)),
+        Ok(false)
+    );
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &second.text, Some(second.offer)),
+        Ok(false)
+    );
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+    // A change beside the first window's name keeps the mention: its names put it back.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "hi @Ari!", Some(first.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => {
+            assert_eq!(text.body, format!("hi {MENTION_PLACEHOLDER}!"));
+            assert_eq!(text.ranges, vec![mention.clone()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // And beside the second window's name too.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "hi @Arik!", Some(second.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => {
+            assert_eq!(text.body, format!("hi {MENTION_PLACEHOLDER}!"));
+            assert_eq!(text.ranges, vec![mention]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// The chat's features change while the edit is open: saving the offer unchanged sends nothing.
+#[test]
+fn edit_edit_allow_change_ignores_offer() {
+    use kourier_model::{FormatKind, RangeKind, Support, TextRange};
+    let original = Text {
+        body: "bold".to_owned(),
+        ranges: vec![TextRange {
+            start: 0,
+            len: 4,
+            kind: RangeKind::Bold,
+        }],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    store
+        .features
+        .formatting
+        .insert(FormatKind::Bold, Support::Full);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "**bold**");
+    src.detail
+        .as_mut()
+        .expect("detail")
+        .features
+        .formatting
+        .clear();
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &target.text, Some(target.offer)),
+        Ok(false)
+    );
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+}
+
+// Our phone edits the message while the edit is open here: saving the offer unchanged keeps the
+// phone's edit.
+#[test]
+fn edit_edit_remote_edit_reverted_by_unchanged_save() {
+    let (mut src, sent) = opened(&store(6));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "1:6");
+    src.window
+        .rows
+        .iter_mut()
+        .find(|r| r.id == id(6))
+        .expect("row")
+        .body = Body::Text(Text::plain("1:6 fixed on the phone"));
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &target.text, Some(target.offer)),
+        Ok(false)
+    );
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+    // A real change is sent.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6 again", Some(target.offer)),
+        Ok(true)
+    );
+    assert_eq!(commands(&sent).len(), 1);
+}
+
+// Round 6.
+#[test]
+fn edit_stale_offer_swallows_deliberate_change() {
+    use kourier_model::{Attachment, AttachmentState};
+    let picture = || {
+        vec![Attachment {
+            id: Some(AttachmentId(11)),
+            kind: AttachmentKind::Image,
+            mime: "image/jpeg".into(),
+            state: AttachmentState::Local,
+            ..Attachment::default()
+        }]
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Media {
+        attachments: picture(),
+        caption: None,
+    };
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    // A caption is added to a picture that had none.
+    let first = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(first.text, "");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "The view", Some(first.offer)),
+        Ok(true)
+    );
+    assert_eq!(commands(&sent).len(), 1);
+    // The core applies the edit.
+    src.window
+        .rows
+        .iter_mut()
+        .find(|r| r.id == id(6))
+        .expect("row")
+        .body = Body::Media {
+        attachments: picture(),
+        caption: Some(Text::plain("The view")),
+    };
+    // Later the edit is opened again and the caption is removed.
+    let second = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(second.text, "The view");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "", Some(second.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { message, text }] => {
+            assert_eq!((*message, text.body.as_str()), (id(6), ""));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same with a text: an own fix that is taken back later is sent.
+    let first = src.edit_target_markdown(CONV, id(3)).expect("a target");
+    assert_eq!(first.text, "1:3");
+    assert_eq!(
+        src.edit_markdown(CONV, id(3), "1:3 fixed", Some(first.offer)),
+        Ok(true)
+    );
+    commands(&sent);
+    src.window
+        .rows
+        .iter_mut()
+        .find(|r| r.id == id(3))
+        .expect("row")
+        .body = Body::Text(Text::plain("1:3 fixed"));
+    let second = src.edit_target_markdown(CONV, id(3)).expect("a target");
+    assert_eq!(second.text, "1:3 fixed");
+    assert_eq!(
+        src.edit_markdown(CONV, id(3), "1:3", Some(second.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => assert_eq!(text.body, "1:3"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn edit_offer_id_reused_by_the_chats_next_source() {
+    let store = store(6);
+    // Window A's editor, on the chat's source. The hub drops that source when the chat's last
+    // subscriber leaves, and A's page keeps its editor and offer.
+    let (old, _old_sent) = opened(&store);
+    let stale = old.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(stale.text, "1:6");
+    drop(old);
+    // The chat's next source. Window B opens an editor after the phone's edit.
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    fn set(src: &mut CoreSource, t: &str) {
+        src.window
+            .rows
+            .iter_mut()
+            .find(|r| r.id == id(6))
+            .expect("row")
+            .body = Body::Text(Text::plain(t));
+    }
+    set(&mut src, "1:6 v2");
+    let b = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(b.text, "1:6 v2");
+    // The ids differ, are positive and stay exact as a JavaScript number.
+    assert_ne!(b.offer, stale.offer);
+    assert!(b.offer > 0 && b.offer < (1 << 53));
+    assert!(stale.offer > 0 && stale.offer < (1 << 53));
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6 v3", Some(b.offer)),
+        Ok(true)
+    );
+    commands(&sent);
+    set(&mut src, "1:6 v3");
+    // A's person saves a real change with A's offer: it is sent.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6 v2", Some(stale.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => assert_eq!(text.body, "1:6 v2"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn edit_caption_cannot_be_emptied_from_vscode() {
+    // The extension now sends an emptied edit: a text refuses it with a reason it can show, and
+    // nothing is sent. (An emptied caption is accepted: `edit_stale_offer_swallows_deliberate_change`.)
+    let store = store(6);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    let t = src.edit_target_markdown(CONV, id(3)).expect("a target");
+    assert_eq!(
+        src.edit_markdown(CONV, id(3), "", Some(t.offer)),
+        Err(SourceError::Empty)
+    );
+    assert!(commands(&sent).is_empty());
+}
+
+#[test]
+fn edit_names_filter_by_allow_drops_mention() {
+    use kourier_model::text::MENTION_PLACEHOLDER;
+    use kourier_model::{FormatKind, RangeKind, Support, TextRange, UserId};
+    let ari = UserId::from_parts("signal", "u1").expect("an id");
+    let mention = TextRange {
+        start: 3,
+        len: 3,
+        kind: RangeKind::Mention(ari.clone()),
+    };
+    let original = Text {
+        body: format!("hi {MENTION_PLACEHOLDER}"),
+        ranges: vec![mention.clone()],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    store
+        .features
+        .formatting
+        .insert(FormatKind::Bold, Support::Full);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    src.names.insert(ari.clone(), "Ari");
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "hi @Ari");
+    // While the edit is open a profile arrives and the chat's features change.
+    src.names.insert(ari.clone(), "Arik");
+    src.detail
+        .as_mut()
+        .expect("detail")
+        .features
+        .formatting
+        .clear();
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "hi @Ari!", Some(target.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => {
+            assert_eq!(text.body, format!("hi {MENTION_PLACEHOLDER}!"));
+            assert_eq!(text.ranges, vec![mention]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn edit_most_mentions_picks_stale_offer() {
+    use kourier_model::text::MENTION_PLACEHOLDER;
+    use kourier_model::{RangeKind, TextRange, UserId};
+    let ari = UserId::from_parts("signal", "u1").expect("an id");
+    let original = Text {
+        body: format!("hi {MENTION_PLACEHOLDER}"),
+        ranges: vec![TextRange {
+            start: 3,
+            len: 3,
+            kind: RangeKind::Mention(ari.clone()),
+        }],
+    };
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    let (mut src, sent) = opened(&store);
+    commands(&sent);
+    src.names.insert(ari.clone(), "Ari");
+    let first = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(first.text, "hi @Ari");
+    // The edit is closed unsaved, the full profile name arrives, the edit is opened again.
+    src.names.insert(ari.clone(), "Ari Arden");
+    let second = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(second.text, "hi @Ari Arden");
+    // The person changes the name they were shown: it is plain text now.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "hi @Ari Ardenne", Some(second.offer)),
+        Ok(true)
+    );
+    match &commands(&sent)[..] {
+        [UiCommand::EditMessage { text, .. }] => {
+            assert_eq!(text.body, "hi @Ari Ardenne");
+            assert!(text.ranges.is_empty(), "{:?}", text.ranges);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// A save without an offer falls back to what would be offered now, with the current names; an
+// offer of another message or an unknown id counts as none.
+#[test]
+fn edit_save_without_offer_falls_back() {
+    let (mut src, sent) = opened(&store(6));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "1:6");
+    assert_eq!(src.edit_markdown(CONV, id(6), "1:6", None), Ok(false));
+    assert_eq!(src.edit_markdown(CONV, id(6), "1:6", Some(9999)), Ok(false));
+    assert!(commands(&sent).is_empty());
+    assert_eq!(src.edit_markdown(CONV, id(6), "1:6 x", None), Ok(true));
+    assert_eq!(commands(&sent).len(), 1);
+}
+
+#[test]
+fn edit_offer_of_another_message_is_ignored() {
+    let (mut src, sent) = opened(&store(6));
+    commands(&sent);
+    let other = src.edit_target_markdown(CONV, id(3)).expect("a target");
+    assert_eq!(other.text, "1:3");
+    // The offer of message 3 says nothing about message 6: "1:3" is a real change there.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:3", Some(other.offer)),
+        Ok(true)
+    );
+    assert_eq!(commands(&sent).len(), 1);
+}
+
+// Two editors of one message each compare with their own offer.
+#[test]
+fn edit_two_editors_compare_with_their_own_offer() {
+    let (mut src, sent) = opened(&store(6));
+    commands(&sent);
+    let a = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    let b = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_ne!(a.offer, b.offer);
+    src.window
+        .rows
+        .iter_mut()
+        .find(|r| r.id == id(6))
+        .expect("row")
+        .body = Body::Text(Text::plain("1:6 v2"));
+    let c = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(c.text, "1:6 v2");
+    // Editor a saved as given: nothing, though the message changed.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6", Some(a.offer)),
+        Ok(false)
+    );
+    // Editor c typing a's text changes what c was given: sent.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6", Some(c.offer)),
+        Ok(true)
+    );
+    assert_eq!(commands(&sent).len(), 1);
+    // And b compares with its own: "1:6" is what it was given.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "1:6", Some(b.offer)),
+        Ok(false)
+    );
+    assert_eq!(commands(&sent).len(), 0);
+}
+
+// ---- Round 8b (X3): what the Markdown prefill lost is kept on save where its text is unchanged.
+
+/// Store 6 with message 6 replaced by `original` and spoilers carried by the chat.
+fn spoiler_store(original: Text) -> Store {
+    use kourier_model::{FormatKind, Support};
+    let mut store = store(6);
+    store.convs.get_mut(&1).expect("conv")[5].body = Body::Text(original);
+    store
+        .features
+        .formatting
+        .insert(FormatKind::Spoiler, Support::Full);
+    store
+}
+
+/// "PIN||1234||" from our phone: a spoiler directly after letters, which the prefill cannot say.
+fn pin_text() -> Text {
+    use kourier_model::{RangeKind, TextRange};
+    Text {
+        body: "PIN1234".to_owned(),
+        ranges: vec![TextRange {
+            start: 3,
+            len: 4,
+            kind: RangeKind::Spoiler,
+        }],
+    }
+}
+
+/// The edit sent last: its text, and the parts its ranges cover with their kinds (Text's Debug
+/// hides the body).
+fn sent_edit(sent: &Sent) -> (Text, Vec<(String, &'static str)>) {
+    use kourier_model::RangeKind;
+    let text = match &commands(sent)[..] {
+        [UiCommand::EditMessage { message, text }] if *message == id(6) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    let parts = text
+        .ranges
+        .iter()
+        .map(|r| {
+            let kind = match r.kind {
+                RangeKind::Spoiler => "spoiler",
+                RangeKind::Mention(_) => "mention",
+                RangeKind::Bold => "bold",
+                _ => "other",
+            };
+            (
+                text.body[r.start as usize..(r.start + r.len) as usize].to_owned(),
+                kind,
+            )
+        })
+        .collect();
+    (text, parts)
+}
+
+#[test]
+fn edit_keep_lost_spoiler_survives_an_edit_elsewhere() {
+    let (mut src, sent) = opened(&spoiler_store(pin_text()));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    // The prefill cannot say the spoiler: the person sees "PIN1234" and is told.
+    assert_eq!(target.text, "PIN1234");
+    assert!(src.offer_hides_lost(target.offer));
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "PIN1234 ok", Some(target.offer)),
+        Ok(true)
+    );
+    let (text, parts) = sent_edit(&sent);
+    assert_eq!(text.body, "PIN1234 ok");
+    assert_eq!(parts, vec![("1234".to_owned(), "spoiler")]);
+    // A change before it: the spoiler moves with its text.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "My PIN1234", Some(target.offer)),
+        Ok(true)
+    );
+    assert_eq!(sent_edit(&sent).1, vec![("1234".to_owned(), "spoiler")]);
+}
+
+#[test]
+fn edit_keep_lost_spoiler_edited_inside_is_not_kept() {
+    let (mut src, sent) = opened(&spoiler_store(pin_text()));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    // The answer warned: hidden text the composer cannot show.
+    assert!(src.offer_hides_lost(target.offer));
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "PIN12x34", Some(target.offer)),
+        Ok(true)
+    );
+    let (text, parts) = sent_edit(&sent);
+    assert_eq!(text.body, "PIN12x34");
+    assert!(parts.is_empty(), "{parts:?}");
+    // An unknown offer warns of nothing.
+    assert!(!src.offer_hides_lost(target.offer + 1_000));
+}
+
+#[test]
+fn edit_keep_mention_and_lost_spoiler() {
+    use kourier_model::text::MENTION_PLACEHOLDER as P;
+    use kourier_model::{RangeKind, TextRange, UserId};
+    let ari = UserId::from_parts("signal", "u1").expect("an id");
+    // "@Ari, PIN||1234||": the label "@Ari" is longer than the U+FFFC it stands for, so the
+    // spoiler after it lands right only when the lost ranges are put back first.
+    let body = format!("{P}, PIN1234");
+    let original = Text {
+        ranges: vec![
+            TextRange {
+                start: 0,
+                len: P.len_utf8() as u32,
+                kind: RangeKind::Mention(ari.clone()),
+            },
+            TextRange {
+                start: body.find("1234").expect("pin") as u32,
+                len: 4,
+                kind: RangeKind::Spoiler,
+            },
+        ],
+        body,
+    };
+    let (mut src, sent) = opened(&spoiler_store(original));
+    commands(&sent);
+    src.names.insert(ari.clone(), "Ari");
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "@Ari, PIN1234");
+    assert!(src.offer_hides_lost(target.offer));
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "@Ari, PIN1234 ok", Some(target.offer)),
+        Ok(true)
+    );
+    let (text, parts) = sent_edit(&sent);
+    assert_eq!(text.body, format!("{P}, PIN1234 ok"));
+    assert_eq!(
+        parts,
+        vec![(P.to_string(), "mention"), ("1234".to_owned(), "spoiler")]
+    );
+    // Without an offer, against what would be offered now: the same.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "@Ari, PIN1234 ok", None),
+        Ok(true)
+    );
+    assert_eq!(
+        sent_edit(&sent).1,
+        vec![(P.to_string(), "mention"), ("1234".to_owned(), "spoiler")]
+    );
+}
+
+#[test]
+fn edit_keep_unchanged_save_sends_nothing() {
+    let (mut src, sent) = opened(&spoiler_store(pin_text()));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), &target.text, Some(target.offer)),
+        Ok(false)
+    );
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "PIN1234 \n", Some(target.offer)),
+        Ok(false)
+    );
+    assert_eq!(src.edit_markdown(CONV, id(6), "PIN1234", None), Ok(false));
+    assert!(commands(&sent).is_empty(), "nothing was sent");
+}
+
+#[test]
+fn edit_keep_leaves_a_message_without_lost_ranges_as_typed() {
+    use kourier_model::{RangeKind, TextRange};
+    // A spoiler the prefill says: nothing is lost, nothing is put back.
+    let original = Text {
+        body: "PIN 1234".to_owned(),
+        ranges: vec![TextRange {
+            start: 4,
+            len: 4,
+            kind: RangeKind::Spoiler,
+        }],
+    };
+    let (mut src, sent) = opened(&spoiler_store(original));
+    commands(&sent);
+    let target = src.edit_target_markdown(CONV, id(6)).expect("a target");
+    assert_eq!(target.text, "PIN ||1234||");
+    assert!(!src.offer_hides_lost(target.offer));
+    // The person took the spoiler away on purpose: it stays away.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "PIN 1234 ok", Some(target.offer)),
+        Ok(true)
+    );
+    let (text, parts) = sent_edit(&sent);
+    assert_eq!(text.body, "PIN 1234 ok");
+    assert!(parts.is_empty(), "{parts:?}");
+    // Kept as typed: once, as the typed Markdown says it.
+    assert_eq!(
+        src.edit_markdown(CONV, id(6), "PIN ||1234|| ok", Some(target.offer)),
+        Ok(true)
+    );
+    assert_eq!(sent_edit(&sent).1, vec![("1234".to_owned(), "spoiler")]);
 }

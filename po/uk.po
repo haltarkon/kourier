@@ -15,6 +15,36 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+#: crates/kourier-engine/src/convert.rs
+#, kde-format
+msgctxt "@info:status a message text the editor cannot show"
+msgid "This message could not be shown."
+msgstr "Не вдалося показати це повідомлення."
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This reaction is not possible here."
+msgstr "Ця реакція тут неможлива."
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "The reaction could not be sent."
+msgstr "Не вдалося надіслати реакцію."
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This message can no longer be deleted for everyone."
+msgstr "Це повідомлення вже не можна видалити для всіх."
+
+#: crates/kourier-engine/src/hub.rs crates/kourier-viewmodel/src/core_source.rs
+#, kde-format
+msgctxt "@info:status"
+msgid "This message cannot be deleted."
+msgstr "Це повідомлення не можна видалити."
+
 #: crates/kourier-qt/qml/AccountsDrawer.qml
 #, kde-format
 msgctxt "@info:tooltip"
@@ -276,12 +306,14 @@ msgid "Markdown"
 msgstr "Markdown"
 
 #: crates/kourier-qt/qml/MainWindow.qml
+#: crates/kourier-viewmodel/src/transfer.rs
 #, kde-format
 msgctxt "@title:window question before the application restarts while work runs"
 msgid "Restart Kourier?"
 msgstr "Перезапустити Kourier?"
 
 #: crates/kourier-qt/qml/MainWindow.qml
+#: crates/kourier-viewmodel/src/transfer.rs
 #, kde-format
 msgctxt "@action:button restart the application"
 msgid "Restart"
@@ -304,30 +336,35 @@ msgstr[1] "Експортовано %1 повідомлення"
 msgstr[2] "Експортовано %1 повідомлень"
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Your phone did not answer. Open Signal on your phone and try again."
 msgstr "Телефон не відповів. Відкрийте Signal на телефоні й спробуйте ще раз."
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Your phone no longer has this message."
 msgstr "На телефоні вже немає цього повідомлення."
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not on your phone either."
 msgstr "На телефоні теж немає."
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "No answer from your phone"
 msgstr "Телефон не відповів"
 
 #: crates/kourier-qt/qml/MediaActions.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not on your phone"
@@ -1832,6 +1869,7 @@ msgstr "Не вдалося завантажити"
 #: crates/kourier-qt/qml/dialogs/ImageViewer.qml
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Asking your phone…"
@@ -3531,42 +3569,49 @@ msgid "Privacy"
 msgstr "Конфіденційність"
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@label:listbox"
 msgid "Files with location data"
 msgstr "Файли з даними про місцезнаходження"
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "Files Kourier cannot clean are sent with their location, without a question."
 msgstr "Файли, які Kourier не може очистити, надсилаються з даними про місцезнаходження, без запитання."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "Files Kourier cannot clean stay in the list; everything else is sent."
 msgstr "Файли, які Kourier не може очистити, лишаються в списку; решта надсилається."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@info"
 msgid "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged."
 msgstr "Коли Kourier знаходить, де знято фото, відео чи файл, він запитує, перш ніж надіслати його без змін."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Always send"
 msgstr "Завжди надсилати"
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Ask each time"
 msgstr "Питати щоразу"
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
+#: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
 msgctxt "@item:inlistbox"
 msgid "Never send"
@@ -4295,6 +4340,7 @@ msgstr "Повторити завантаження"
 
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "No longer available"
@@ -4302,6 +4348,7 @@ msgstr "Уже недоступно"
 
 #: crates/kourier-qt/qml/timeline/blocks/FileBlock.qml
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Not available on this device"
@@ -4326,6 +4373,7 @@ msgid "download failed"
 msgstr "не вдалося завантажити"
 
 #: crates/kourier-qt/qml/timeline/blocks/ImageBlock.qml
+#: crates/kourier-viewmodel/src/timeline.rs
 #, kde-format
 msgctxt "@info"
 msgid "Download failed"
@@ -4435,27 +4483,6 @@ msgstr "Не вдалося відкрити файл."
 msgctxt "@info:status"
 msgid "Linking again could not be started."
 msgstr "Не вдалося почати повторне зв'язування."
-
-#: crates/kourier-qt/src/controllers.rs
-#, kde-format
-msgctxt "@item:intext name of a file made from a pasted picture"
-msgid "Pasted image"
-msgstr "Вставлене зображення"
-
-#: crates/kourier-qt/src/controllers.rs crates/kourier-viewmodel/src/files.rs
-#, kde-format
-msgctxt "@item:intext name of a folder without a name"
-msgid "Folder"
-msgstr "Папка"
-
-#: crates/kourier-qt/src/controllers.rs
-#, kde-format
-msgctxt "@info:status after files were dropped, %1 how many items"
-msgid "%1 dropped item is not a file on this computer and was left out."
-msgid_plural "%1 dropped items are not files on this computer and were left out."
-msgstr[0] "%1 перетягнутий елемент не є файлом на цьому комп'ютері, тому його пропущено."
-msgstr[1] "%1 перетягнуті елементи не є файлами на цьому комп'ютері, тому їх пропущено."
-msgstr[2] "%1 перетягнутих елементів не є файлами на цьому комп'ютері, тому їх пропущено."
 
 #: crates/kourier-qt/src/controllers.rs
 #: crates/kourier-viewmodel/src/core_source.rs
@@ -5051,6 +5078,7 @@ msgid "The files could not be sent."
 msgstr "Не вдалося надіслати файли."
 
 #: crates/kourier-viewmodel/src/core_source.rs
+#: crates/kourier-viewmodel/src/core_source/markdown_io.rs
 #, kde-format
 msgctxt "@info:status"
 msgid "This message can no longer be edited."
@@ -5097,30 +5125,6 @@ msgstr "Мережа не видалила повідомлення для вс�
 msgctxt "@info:status"
 msgid "This message is being sent. Delete it once it is."
 msgstr "Це повідомлення ще надсилається. Видаліть його, коли його буде надіслано."
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This message can no longer be deleted for everyone."
-msgstr "Це повідомлення вже не можна видалити для всіх."
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This message cannot be deleted."
-msgstr "Це повідомлення не можна видалити."
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "The reaction could not be sent."
-msgstr "Не вдалося надіслати реакцію."
-
-#: crates/kourier-viewmodel/src/core_source.rs
-#, kde-format
-msgctxt "@info:status"
-msgid "This reaction is not possible here."
-msgstr "Ця реакція тут неможлива."
 
 #: crates/kourier-viewmodel/src/core_source.rs
 #, kde-format
@@ -5826,6 +5830,13 @@ msgstr[1] "%1 файли з даними про місцезнаходження
 msgstr[2] "%1 файлів із даними про місцезнаходження лишилося в списку."
 
 #: crates/kourier-viewmodel/src/files.rs
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@item:intext name of a folder without a name"
+msgid "Folder"
+msgstr "Папка"
+
+#: crates/kourier-viewmodel/src/files.rs
 #, kde-format
 msgctxt "@info:status a folder in the composer's list, %1 how many files"
 msgid "%1 file"
@@ -6030,6 +6041,21 @@ msgid_plural "%1 files for another chat could not be sent and wait there. The ot
 msgstr[0] "%1 файл для іншого чату не вдалося надіслати, він чекає там. Решта вже надсилається."
 msgstr[1] "%1 файли для іншого чату не вдалося надіслати, вони чекають там. Решта вже надсилається."
 msgstr[2] "%1 файлів для іншого чату не вдалося надіслати, вони чекають там. Решта вже надсилається."
+
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@item:intext name of a file made from a pasted picture"
+msgid "Pasted image"
+msgstr "Вставлене зображення"
+
+#: crates/kourier-viewmodel/src/files/composer.rs
+#, kde-format
+msgctxt "@info:status after files were dropped, %1 how many items"
+msgid "%1 dropped item is not a file on this computer and was left out."
+msgid_plural "%1 dropped items are not files on this computer and were left out."
+msgstr[0] "%1 перетягнутий елемент не є файлом на цьому комп'ютері, тому його пропущено."
+msgstr[1] "%1 перетягнуті елементи не є файлами на цьому комп'ютері, тому їх пропущено."
+msgstr[2] "%1 перетягнутих елементів не є файлами на цьому комп'ютері, тому їх пропущено."
 
 #: crates/kourier-viewmodel/src/files/location.rs
 #, kde-format
@@ -9885,6 +9911,12 @@ msgstr "Kourier ще імпортує історію ваших повідомл
 
 #: crates/kourier-viewmodel/src/transfer.rs
 #, kde-format
+msgctxt "@info question before the application restarts while files are prepared or sent"
+msgid "Kourier is still preparing or sending your files. Restarting now interrupts that."
+msgstr "Kourier ще готує або надсилає ваші файли. Перезапуск зараз перерве цей процес."
+
+#: crates/kourier-viewmodel/src/transfer.rs
+#, kde-format
 msgctxt "@title:dialog question before the application quits while a new link fetches its contacts and groups"
 msgid "Quit While Updating Contacts and Groups?"
 msgstr "Вийти під час оновлення контактів і груп?"
@@ -9969,69 +10001,6 @@ msgstr "Розробники Kourier"
 #~ msgctxt "@action:button"
 #~ msgid "Open Beside"
 #~ msgstr "Відкрити поруч"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Blue"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Blue"
-#~ msgstr "Синій"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Green"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Green"
-#~ msgstr "Зелений"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Teal"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Teal"
-#~ msgstr "Бірюзовий"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Violet"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Violet"
-#~ msgstr "Фіолетовий"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Pink"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Pink"
-#~ msgstr "Рожевий"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Red"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Red"
-#~ msgstr "Червоний"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Orange"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Orange"
-#~ msgstr "Помаранчевий"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Yellow"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Yellow"
-#~ msgstr "Жовтий"
-
-#, fuzzy, kde-format
-#~| msgctxt "@item:inmenu account color"
-#~| msgid "Gray"
-#~ msgctxt "@item:inmenu 3D model colour"
-#~ msgid "Gray"
-#~ msgstr "Сірий"
 
 #, kde-format
 #~ msgctxt "@title:tab emoji category"

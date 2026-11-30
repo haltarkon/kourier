@@ -45,6 +45,8 @@ pub mod i18n;
 pub mod layout;
 pub mod login;
 pub mod markdown;
+pub mod markdown_in;
+pub mod markdown_keep;
 pub mod media;
 pub mod media_layout;
 pub mod names;

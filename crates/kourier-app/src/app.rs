@@ -183,6 +183,10 @@ pub struct FixtureOptions {
     /// The arrivals stay UNREAD where nobody reads them (the tab's unread count of the layout
     /// tests); `false`: each is read where it arrives, as before.
     pub arrivals_unread: bool,
+    /// With the showcase chats: a GIF, a GIF sticker and a video clip that waits for a click are
+    /// added to the conversation with the first photo (the engine's `--fixture-media`, whose
+    /// clients draw them); a fixture page leaves it off, so no picture changes.
+    pub media_kinds: bool,
     /// With the showcase chats: the missed call of the chat with calls is unread
     /// (`--page=calls`; in every other run it is read, so no other picture counts it).
     pub calls_unread: bool,
@@ -337,6 +341,15 @@ pub struct FixtureOptions {
     /// (`settings_ui` `roaming-refused`, `roaming_ui`'s refusals); no page sets it, so no picture
     /// has a refused change. `false`: the network accepts, as before.
     pub reject_changes: bool,
+    /// The plain fixture with WhatsApp TURNED ON and no WhatsApp account: the second fake that
+    /// plays WhatsApp is registered (not listed as off), `networks-on` names it in the fixture's
+    /// `kourier.toml`, and its link (QR, or the pair code) ends in a fake WhatsApp account whose
+    /// chats hold profile pictures, a picture, an album, a voice note and a file. What the
+    /// engine's restart after "Turn On and Restart" starts (`kourier-engine`
+    /// `--fixture-whatsapp-on`: a fixture's temporary profile cannot outlive the exec). Only the
+    /// plain fixture (`FixtureNetwork::Fake`) without more accounts takes it; `false`: WhatsApp
+    /// is off, as before.
+    pub whatsapp_on: bool,
 }
 
 /// What a page of WhatsApp's own states puts into the fixture account
@@ -524,6 +537,7 @@ impl Default for FixtureOptions {
             expiring: None,
             arrivals: None,
             arrivals_unread: false,
+            media_kinds: false,
             calls_unread: false,
             note_to_self: false,
             person_groups: 0,
@@ -557,6 +571,7 @@ impl Default for FixtureOptions {
             models: false,
             telegram_missing: None,
             reject_changes: false,
+            whatsapp_on: false,
         }
     }
 }
@@ -832,6 +847,10 @@ struct AppInfo {
     /// The UI asked for a restart ([`AppHandle::request_restart`]).
     restart: std::sync::atomic::AtomicBool,
     hostname: String,
+    /// The profile's media directory (`Paths::media_dir`).
+    media_dir: std::path::PathBuf,
+    /// The profile's own directories (data, config, state, cache, runtime), as given.
+    profile_dirs: Vec<std::path::PathBuf>,
     fixture: Option<FixtureInfo>,
     fixture_mode: bool,
     /// The fake network's control, in fixture mode (what its accounts were told).
@@ -975,6 +994,37 @@ impl AppHandle {
     /// Whether the UI asked for a restart ([`Self::request_restart`]).
     pub fn restart_requested(&self) -> bool {
         self.info.restart.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The profile's media directory: every plaintext copy of an attachment lies inside it
+    /// ([`kourier_core::facade::UiCommand::OpenMedia`]).
+    pub fn media_dir(&self) -> &std::path::Path {
+        &self.info.media_dir
+    }
+
+    /// Whether the media directory is on tmpfs or ramfs now (a plaintext copy never reaches a
+    /// disk). With `KOURIER_HOME` on a disk it is not.
+    pub fn media_dir_in_memory(&self) -> bool {
+        kourier_blob::is_memory_dir(&self.info.media_dir)
+    }
+
+    /// This profile's own directories (data, config, state, cache, runtime), as the paths
+    /// resolver made them.
+    pub fn profile_dirs(&self) -> &[std::path::PathBuf] {
+        &self.info.profile_dirs
+    }
+
+    /// Whether `dir` is, or lies inside, one of the profile's own directories (data, config,
+    /// state, cache, runtime; the media directory is inside the runtime one), compared by real
+    /// path where the directory exists. A folder a user chooses for a saved file is never one
+    /// of these: the database and the open copies live there.
+    pub fn is_profile_dir(&self, dir: &std::path::Path) -> bool {
+        let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let dir = real(dir);
+        self.info
+            .profile_dirs
+            .iter()
+            .any(|p| dir.starts_with(real(p)))
     }
 
     /// This computer's host name (the default device name when linking).
@@ -1277,6 +1327,50 @@ impl AppHandle {
             }
             None => false,
         }
+    }
+
+    /// Opens a spool file for a paste that comes in chunks (`strip.paste`); the token.
+    /// Blocking (a `mkdir` and an open).
+    pub fn begin_paste_upload(&self, name: &str) -> Result<u64, crate::media::MediaError> {
+        self.pasted.begin_upload(name)
+    }
+
+    /// Appends a chunk to an open upload ([`crate::media::MediaError::Budget`] past the
+    /// 512 MiB held at once). Blocking (a write to tmpfs).
+    pub fn append_paste_upload(
+        &self,
+        token: u64,
+        chunk: &[u8],
+    ) -> Result<(), crate::media::MediaError> {
+        self.pasted.append_upload(token, chunk)
+    }
+
+    /// Closes an upload; the file is then a pasted file ([`is_pasted`](Self::is_pasted)).
+    pub fn finish_paste_upload(
+        &self,
+        token: u64,
+    ) -> Result<std::path::PathBuf, crate::media::MediaError> {
+        self.pasted.finish_upload(token)
+    }
+
+    /// Deletes an open upload.
+    pub fn abort_paste_upload(&self, token: u64) -> bool {
+        self.pasted.abort_upload(token)
+    }
+
+    /// Deletes the uploads not continued within [`crate::media::UPLOAD_IDLE`]; their tokens.
+    pub fn expire_paste_uploads(&self) -> Vec<u64> {
+        self.pasted.expire_idle(crate::media::UPLOAD_IDLE)
+    }
+
+    /// Whether any upload is open (the engine's timer).
+    pub fn has_paste_uploads(&self) -> bool {
+        self.pasted.has_open_uploads()
+    }
+
+    /// Pasted bytes held now.
+    pub fn pasted_bytes_held(&self) -> u64 {
+        self.pasted.held()
     }
 
     /// Whether `path` is a file Kourier made for the composer: one
@@ -2071,6 +2165,10 @@ struct Setup {
     /// The accounts [`FixtureOptions::accounts`] adds after the fixture account is seeded.
     #[cfg(feature = "fake")]
     fixture_extra: Option<crate::fixture_accounts::Extra>,
+    /// The profile pictures of the WhatsApp account a link makes ([`FixtureOptions::whatsapp_on`]),
+    /// written for every WhatsApp account the core adds.
+    #[cfg(feature = "fake")]
+    fixture_whatsapp_link: Option<crate::fixture_media::FixtureAvatars>,
     /// The core's clock and the instant it stands at while the page's uploads are sent
     /// ([`FixturePin`]).
     #[cfg(feature = "fake")]
@@ -2235,6 +2333,19 @@ impl App {
         if let (Some(fake), Some(second)) = (&setup.fake, setup.fixture_second_link.take()) {
             fake.control().push_script(second);
         }
+        // `whatsapp_on`: the profile pictures of every WhatsApp account a link adds, written
+        // when the core announces it (before its first login step, so before its data names
+        // them).
+        #[cfg(feature = "fake")]
+        if let Some(avatars) = setup.fixture_whatsapp_link.take() {
+            runtime.spawn(crate::fixture_accounts::write_whatsapp_avatars(
+                handle.clone(),
+                handle.subscribe(),
+                setup.paths.clone(),
+                avatars,
+                shutdown.child_token(),
+            ));
+        }
         // ("Link Again" of the fixture's unlinked account needs nothing here: the fake does
         // not replay a script the account already ran, so the relinked account comes online
         // with its history in `core.db`.)
@@ -2283,7 +2394,17 @@ impl App {
         let avatars = Arc::new(crate::media::AvatarHandles::new(
             &setup.paths.accounts_dir(),
         ));
-        let pasted = Arc::new(crate::media::PastedFiles::new(&setup.paths.media_dir()));
+        let mut pasted_files = crate::media::PastedFiles::new(&setup.paths.media_dir());
+        // Test hook, fixture runs only: a small paste budget (bytes), so a test reaches it
+        // without holding hundreds of MiB.
+        if matches!(opts.launch, Launch::Fixture(_))
+            && let Some(b) = std::env::var("KOURIER_FIXTURE_PASTE_BUDGET")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+        {
+            pasted_files = pasted_files.with_budget(b);
+        }
+        let pasted = Arc::new(pasted_files);
         // (Emptied now: what a run that crashed left behind goes.)
         let archives = Arc::new(crate::folders::ArchiveFiles::new(
             &setup.paths.archives_dir(),
@@ -2302,6 +2423,14 @@ impl App {
                 pending_link: setup.pending_link,
                 restart: std::sync::atomic::AtomicBool::new(false),
                 hostname: device_name(matches!(opts.launch, Launch::Fixture(_))),
+                media_dir: setup.paths.media_dir(),
+                profile_dirs: vec![
+                    setup.paths.data.clone(),
+                    setup.paths.config.clone(),
+                    setup.paths.state.clone(),
+                    setup.paths.cache.clone(),
+                    setup.paths.runtime.clone(),
+                ],
                 fixture,
                 fixture_mode: matches!(opts.launch, Launch::Fixture(_)),
                 #[cfg(feature = "fake")]
@@ -2614,6 +2743,8 @@ async fn normal_setup_scripted_with(
         #[cfg(feature = "fake")]
         fixture_extra: None,
         #[cfg(feature = "fake")]
+        fixture_whatsapp_link: None,
+        #[cfg(feature = "fake")]
         fixture_pin: None,
         #[cfg(feature = "perf")]
         perf_seed: None,
@@ -2843,11 +2974,20 @@ fn fixture_setup(f: &FixtureOptions) -> Result<Setup, AppError> {
         p: 1,
     };
     let (keyring, _) = Keyring::create_passphrase(b"kourier fixture", kdf)?;
-    let demo = demo_network(f)?;
+    let mut demo = demo_network(f)?;
     let extra_whatsapp = demo.extra.as_ref().and_then(|e| e.whatsapp.clone());
+    // (`whatsapp_on`: the fake that plays WhatsApp, on and without an account; more accounts
+    // bring their own registered one, which wins.)
+    let whatsapp_link = demo
+        .whatsapp_link
+        .take()
+        .filter(|_| extra_whatsapp.is_none());
     let mut registry = NetworkRegistry::new();
     register(&mut registry, Arc::new(demo.network.clone()));
     if let Some(whatsapp) = &extra_whatsapp {
+        register(&mut registry, Arc::new(whatsapp.clone()));
+    }
+    if let Some((whatsapp, _)) = &whatsapp_link {
         register(&mut registry, Arc::new(whatsapp.clone()));
     }
     // This build holds an experimental network, as the release archive will, and the fixture
@@ -2859,6 +2999,15 @@ fn fixture_setup(f: &FixtureOptions) -> Result<Setup, AppError> {
         // and is on: `networks-on` is written before the desktop task reads it, as for the
         // WhatsApp fixture.)
         FixtureNetwork::Fake if extra_whatsapp.is_some() => {
+            let mut prefs = Prefs::default();
+            prefs.set_network_on(NetworkKind::WhatsApp, true);
+            prefs
+                .save(&paths.config_file())
+                .map_err(|e| AppError::Fixture(e.to_string()))?;
+            Vec::new()
+        }
+        // (`whatsapp_on`: the same, without an account: the person links it.)
+        FixtureNetwork::Fake if whatsapp_link.is_some() => {
             let mut prefs = Prefs::default();
             prefs.set_network_on(NetworkKind::WhatsApp, true);
             prefs
@@ -2955,6 +3104,7 @@ fn fixture_setup(f: &FixtureOptions) -> Result<Setup, AppError> {
         fixture_uploads: demo.uploads_peer,
         fixture_second_link: demo.second_link,
         fixture_extra: demo.extra,
+        fixture_whatsapp_link: whatsapp_link.map(|(_, avatars)| avatars),
         fixture_pin,
         #[cfg(feature = "perf")]
         perf_seed: None,
@@ -3002,6 +3152,7 @@ fn perf_setup(p: &crate::perf::PerfOptions) -> Result<Setup, AppError> {
         fixture_uploads: None,
         fixture_second_link: None,
         fixture_extra: None,
+        fixture_whatsapp_link: None,
         fixture_pin: None,
         perf_seed: net.seeding.map(|reference| (reference, p.home.clone())),
     })
@@ -3123,6 +3274,12 @@ struct Demo {
     second_link: Option<kourier_fake::Script>,
     /// The accounts [`FixtureOptions::accounts`] adds.
     extra: Option<crate::fixture_accounts::Extra>,
+    /// The fake that plays WhatsApp with the script of the account its link makes, and that
+    /// account's profile pictures ([`FixtureOptions::whatsapp_on`]).
+    whatsapp_link: Option<(
+        kourier_fake::FakeNetwork,
+        crate::fixture_media::FixtureAvatars,
+    )>,
 }
 
 /// The fake network with the fixture data set: an automatic login for seeded fixture mode
@@ -3291,6 +3448,9 @@ fn demo_network(f: &FixtureOptions) -> Result<Demo, AppError> {
     }
     if !f.link {
         (script, avatars) = crate::fixture_media::with_fixture_media(script);
+        if f.showcase && f.media_kinds {
+            script = crate::fixture_media::with_media_kinds(script);
+        }
         // What arrives later comes after everything a start waits for.
         if let (Some(arrivals), Some(now), true, FixtureState::Online) =
             (f.arrivals, now_ms, f.showcase, f.state)
@@ -3503,6 +3663,12 @@ fn demo_network(f: &FixtureOptions) -> Result<Demo, AppError> {
     } else {
         crate::fixture_accounts::extra_accounts(f.accounts, &script)?
     };
+    // WhatsApp turned on, its account not linked yet (the engine's restart): the plain fixture only.
+    let whatsapp_link = if f.whatsapp_on && f.network == FixtureNetwork::Fake {
+        Some(crate::fixture_accounts::whatsapp_link(&script)?)
+    } else {
+        None
+    };
     let mut network = match f.network {
         // The plain fixture account keeps the fake's default statement: its network writes the
         // settings it keeps for the account's other devices (archive, pin, mute, marked unread) and
@@ -3560,6 +3726,7 @@ fn demo_network(f: &FixtureOptions) -> Result<Demo, AppError> {
         held_send,
         second_link,
         extra,
+        whatsapp_link,
     })
 }
 

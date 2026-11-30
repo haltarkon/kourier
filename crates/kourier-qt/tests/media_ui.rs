@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use kourier_app::facade::{Query, QueryData, TimelineAnchor, TimelineQuery};
+use kourier_app::picture::{Codec, Image, resolve};
 use kourier_app::{App, AppHandle, FixtureOptions, Launch, StartOptions};
 use kourier_model::{AttachmentId, AttachmentKind, AttachmentState};
-use kourier_qt::media::{Codec, Image, resolve};
 use kourier_qt::{UiContext, UiOptions};
 
 const SCRIPT: &str = r#"
@@ -1135,11 +1135,11 @@ fn recording_launcher(command: Command) -> bool {
 /// the provider has: microseconds), for the race child.
 struct Placeholders;
 
-impl kourier_qt::media::MediaStore for Placeholders {
+impl kourier_app::picture::MediaStore for Placeholders {
     fn entry(
         &self,
         attachment: AttachmentId,
-    ) -> Result<Option<kourier_app::facade::MediaEntry>, kourier_qt::media::ReadError> {
+    ) -> Result<Option<kourier_app::facade::MediaEntry>, kourier_app::picture::ReadError> {
         Ok(Some(kourier_app::facade::MediaEntry {
             attachment,
             account: kourier_model::AccountId(1),
@@ -1156,16 +1156,19 @@ impl kourier_qt::media::MediaStore for Placeholders {
     fn read(
         &self,
         _: &kourier_app::facade::MediaBlob,
-    ) -> Result<zeroize::Zeroizing<Vec<u8>>, kourier_qt::media::ReadError> {
-        Err(kourier_qt::media::ReadError::Failed)
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, kourier_app::picture::ReadError> {
+        Err(kourier_app::picture::ReadError::Failed)
     }
 
     fn blurhash(&self, _: &str, width: u32, height: u32) -> Option<Vec<u8>> {
         Some([90u8, 120, 160, 255].repeat((width * height) as usize))
     }
 
-    fn avatar(&self, _: u64) -> Result<zeroize::Zeroizing<Vec<u8>>, kourier_qt::media::ReadError> {
-        Err(kourier_qt::media::ReadError::Missing)
+    fn avatar(
+        &self,
+        _: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, kourier_app::picture::ReadError> {
+        Err(kourier_app::picture::ReadError::Missing)
     }
 }
 

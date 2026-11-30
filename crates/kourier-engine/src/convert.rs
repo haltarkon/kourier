@@ -1,10 +1,14 @@
 //! View-model rows → wire DTOs (the view model's rows carry no serde, §8.10), and the view
 //! model's `ListOp`s → wire diffs that carry their rows.
 
-use kourier_model::ConvKind;
+use kourier_app::facade::ChatMediaItem;
+use kourier_model::{AttachmentKind, ConvKind};
 use kourier_viewmodel::diff::{self, ListOp, RoleSet};
+use kourier_viewmodel::i18n::trc;
+use kourier_viewmodel::timeline::{FileBlock, ImageBlock, MediaState, UploadView};
 use kourier_viewmodel::{
-    AccountRow, Block, ChatHeader, ConversationRow, LoginView, MessageRow, NetworkChoice, RowKey,
+    AccountRow, Block, ChatHeader, ConversationRow, LoginView, MessageRow, NetworkChoice, RiskView,
+    RowKey,
 };
 use kourier_wire::dto;
 
@@ -25,11 +29,53 @@ pub fn avatar_handle(key: &str) -> Option<u64> {
     key.strip_prefix("avatar/")?.split('?').next()?.parse().ok()
 }
 
-/// A network the client may link on.
-pub fn link_network(n: &NetworkChoice) -> dto::LinkNetwork {
+/// A network the client may link on, as its row shows it. `n.on` is already the PREFERENCE's
+/// (the hub's `preferred`: an experimental network counts as on only while the profile's
+/// `networks-on` names it), and `wanted` says whether it names it: an experimental network that
+/// is not wanted shows its `off_description` ("Off · experimental"), as the Qt welcome page does.
+pub fn link_network(n: &NetworkChoice, wanted: bool) -> dto::LinkNetwork {
     dto::LinkNetwork {
         network: n.kind.as_str().to_owned(),
         name: n.name.clone(),
+        on: n.on,
+        experimental: n.experimental,
+        asks_first: n.asks_first,
+        description: if n.experimental && !wanted {
+            n.off_description.clone()
+        } else {
+            n.description.clone()
+        },
+    }
+}
+
+/// The warning before a link of a network that asks first, as a link page of the kind `risk`
+/// (step `risk`): the fields of every other kind stay empty. Plain text only.
+pub fn risk_view(r: &RiskView, network: kourier_model::NetworkKind) -> dto::LoginView {
+    dto::LoginView {
+        kind: "risk".to_owned(),
+        step: "risk".to_owned(),
+        network: network.as_str().to_owned(),
+        title: r.title.clone(),
+        hint: String::new(),
+        steps: Vec::new(),
+        explain: String::new(),
+        qr: String::new(),
+        rotates: false,
+        code: String::new(),
+        emoji: Vec::new(),
+        fields: Vec::new(),
+        progress: 0.0,
+        error: String::new(),
+        retry: false,
+        leave: String::new(),
+        other_flow: String::new(),
+        other_flow_label: String::new(),
+        paragraphs: r.paragraphs.clone(),
+        confirm: r.confirm.clone(),
+        accept: r.accept.clone(),
+        cancel: r.cancel.clone(),
+        accept_hint: r.accept_hint.clone(),
+        restart_note: r.restart_note.clone(),
     }
 }
 
@@ -70,6 +116,14 @@ pub fn login_view(v: &LoginView, network: kourier_model::NetworkKind) -> dto::Lo
         error: v.error.clone(),
         retry: v.retry,
         leave: v.leave.clone(),
+        other_flow: v.other_flow.clone(),
+        other_flow_label: v.other_flow_label.clone(),
+        paragraphs: Vec::new(),
+        confirm: String::new(),
+        accept: String::new(),
+        cancel: String::new(),
+        accept_hint: String::new(),
+        restart_note: String::new(),
     }
 }
 
@@ -186,26 +240,203 @@ fn kind(k: kourier_viewmodel::RowKind) -> dto::RowKind {
     }
 }
 
+/// The blocks `convert` makes of a message text, or one note when it panics: a text the reader
+/// cannot take apart costs that row its text, never the engine (the hub runs on the main thread,
+/// and a panic there would end every window's engine and come back at each start on the same
+/// row). The panic hook logs the place only, never the text.
+fn text_or_note(convert: impl FnOnce() -> Vec<dto::Block>) -> Vec<dto::Block> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert)).unwrap_or_else(|_| {
+        vec![dto::Block::Note {
+            text: trc(
+                "@info:status a message text the editor cannot show",
+                "This message could not be shown.",
+            )
+            .into_owned(),
+        }]
+    })
+}
+
+/// The ring of an own attachment on its way.
+fn upload(u: &UploadView) -> dto::Upload {
+    dto::Upload {
+        share: u.share,
+        label: u.label.clone(),
+        cancel: u.cancel,
+    }
+}
+
+/// The revision key of a block: the `v` of its picture URLs (`image://kourier/thumb/<id>?v=<rev>`,
+/// the view model's own `media::revision`); empty while the block has no URL to ask for.
+fn rev_of(urls: [&str; 3]) -> String {
+    urls.iter()
+        .filter_map(|u| u.split_once("?v="))
+        .map(|(_, v)| v.to_owned())
+        .next()
+        .unwrap_or_default()
+}
+
+/// A picture, GIF, sticker or video; `None` without a core attachment.
+fn image_item(img: &ImageBlock) -> Option<dto::ImageItem> {
+    let id = img.attachment?;
+    let kind = match img.kind {
+        AttachmentKind::Gif => "gif",
+        AttachmentKind::Video => "video",
+        // A 3D model's still is a picture too.
+        _ => "image",
+    };
+    Some(dto::ImageItem {
+        media: dto::MediaRef {
+            attachment: id.0,
+            rev: rev_of([&img.url, &img.full_url, &img.placeholder_url]),
+            thumb: !img.url.is_empty(),
+            full: !img.full_url.is_empty(),
+            blurhash: !img.placeholder_url.is_empty(),
+        },
+        kind: kind.to_owned(),
+        width: img.width,
+        height: img.height,
+        animated: img.animated,
+        sticker: img.sticker,
+        clip: img.kind == AttachmentKind::Video,
+        stated_media: img.media,
+        label: img.label.clone(),
+        state: img.state.as_str().to_owned(),
+        note: img.state.note(),
+        short_note: img.state.short_note(),
+        progress: img.progress,
+        ask: img.ask,
+        save: img.save,
+        upload: img.upload.as_ref().map(upload),
+    })
+}
+
+/// An album's tile: the picture, or a stand-in (attachment 0, `nofile`, nothing to ask for) for
+/// one without a core attachment, so the album's rows keep pointing at the right tiles.
+fn album_tile(img: &ImageBlock) -> dto::ImageItem {
+    image_item(img).unwrap_or_else(|| dto::ImageItem {
+        media: dto::MediaRef {
+            attachment: 0,
+            rev: String::new(),
+            thumb: false,
+            full: false,
+            blurhash: false,
+        },
+        kind: "image".to_owned(),
+        width: img.width,
+        height: img.height,
+        animated: false,
+        sticker: false,
+        clip: false,
+        stated_media: false,
+        label: img.label.clone(),
+        state: "nofile".to_owned(),
+        note: String::new(),
+        short_note: String::new(),
+        progress: 0.0,
+        ask: false,
+        save: false,
+        upload: None,
+    })
+}
+
+/// A file, audio file or voice note; `None` without a core attachment.
+fn file_item(f: &FileBlock) -> Option<dto::FileItem> {
+    let id = f.attachment?;
+    Some(dto::FileItem {
+        attachment: id.0,
+        kind: match f.kind {
+            AttachmentKind::Voice => "voice",
+            AttachmentKind::Audio => "audio",
+            _ => "file",
+        }
+        .to_owned(),
+        stated_media: f.media,
+        name: f.name.clone(),
+        detail: f.detail.clone(),
+        icon: f.icon.clone(),
+        voice: f.voice,
+        state: f.state.as_str().to_owned(),
+        note: f.state.note(),
+        short_note: f.state.short_note(),
+        progress: f.progress,
+        ask: f.ask,
+        save: f.save,
+        upload: f.upload.as_ref().map(upload),
+    })
+}
+
+/// The kind a gallery entry names.
+pub fn attachment_kind(k: AttachmentKind) -> &'static str {
+    match k {
+        AttachmentKind::Image => "image",
+        AttachmentKind::Video => "video",
+        AttachmentKind::Audio => "audio",
+        AttachmentKind::Voice => "voice",
+        AttachmentKind::Gif => "gif",
+        AttachmentKind::File => "file",
+    }
+}
+
+/// One attachment of a gallery page; `None` for one without an id.
+pub fn chat_media_entry(i: &ChatMediaItem) -> Option<dto::ChatMediaEntry> {
+    let att = &i.attachment;
+    let (width, height) = att.dims.unwrap_or((0, 0));
+    Some(dto::ChatMediaEntry {
+        message: i.message.0,
+        sort_key: i.sort_key,
+        idx: i.idx,
+        attachment: att.id?.0,
+        kind: attachment_kind(att.kind).to_owned(),
+        mime: att.mime.clone(),
+        width,
+        height,
+        state: MediaState::from_attachment(att.state).0.as_str().to_owned(),
+        save: i.save,
+        rev: kourier_viewmodel::media::revision(att).to_string(),
+    })
+}
+
 fn blocks(blocks: &[Block]) -> Vec<dto::Block> {
     let mut out = Vec::new();
     for b in blocks {
         match b {
-            Block::Text(rt) => out.extend(html::text_blocks(rt)),
+            Block::Text(rt) => out.extend(text_or_note(|| html::text_blocks(rt))),
             Block::Quote(q) => out.push(dto::Block::Quote {
                 author: q.author.clone(),
                 text: q.text.clone(),
             }),
-            Block::Image(img) => out.push(dto::Block::Attachment {
-                label: img.label.clone(),
-                detail: String::new(),
+            Block::Image(img) => out.push(match image_item(img) {
+                Some(item) => dto::Block::Image(item),
+                // Only fixture data has a picture without a core attachment: nothing to ask for.
+                None => dto::Block::Note {
+                    text: img.label.clone(),
+                },
             }),
-            Block::Album(a) => out.push(dto::Block::Attachment {
-                label: a.items.first().map(|i| i.label.clone()).unwrap_or_default(),
-                detail: a.items.len().to_string(),
-            }),
-            Block::File(f) => out.push(dto::Block::Attachment {
-                label: f.name.clone(),
-                detail: f.detail.clone(),
+            Block::Album(a) => {
+                // Every tile stays: the rows index the tiles, so one without an attachment (fixture
+                // data only) is a stand-in that has nothing to ask for.
+                let items: Vec<dto::ImageItem> = a.items.iter().map(album_tile).collect();
+                out.push(dto::Block::Album {
+                    total: u32::try_from(items.len()).unwrap_or(u32::MAX),
+                    rows: a
+                        .rows
+                        .iter()
+                        .map(|r| dto::AlbumRow {
+                            first: u32::try_from(r.first).unwrap_or(0),
+                            count: u32::try_from(r.count).unwrap_or(0),
+                            aspect: r.aspect,
+                            prefix: r.prefix.clone(),
+                        })
+                        .collect(),
+                    items,
+                    more: a.more.as_ref().map(upload),
+                });
+            }
+            Block::File(f) => out.push(match file_item(f) {
+                Some(item) => dto::Block::File(item),
+                None => dto::Block::Note {
+                    text: f.name.clone(),
+                },
             }),
             Block::Placeholder(s) => out.push(dto::Block::Note {
                 text: s.text.clone(),
@@ -253,6 +484,15 @@ pub fn message_row(r: &MessageRow) -> dto::MessageRow {
         text: r.text.clone(),
         expiry: r.expiry.clone(),
         wait: r.wait.clone(),
+        actions: dto::MessageActions {
+            reply: r.actions.reply,
+            react: r.actions.react,
+            edit: r.actions.edit,
+            copy: r.actions.copy,
+            delete_for_me: r.actions.delete_for_me,
+            delete_for_everyone: r.actions.delete_for_everyone,
+            take_back: r.actions.take_back,
+        },
     }
 }
 
@@ -294,6 +534,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // K1 of the X3 review: one bad text must not end the engine.
+    #[test]
+    fn a_text_that_panics_becomes_a_note_on_its_row() {
+        let blocks = text_or_note(|| panic!("a reader bug"));
+        assert!(
+            matches!(blocks.as_slice(), [dto::Block::Note { text }] if !text.is_empty()),
+            "{blocks:?}"
+        );
+        // A text that converts is passed on as it came.
+        let fine = vec![dto::Block::Note { text: "x".into() }];
+        assert_eq!(text_or_note(|| fine.clone()), fine);
+    }
+
+    #[test]
+    fn an_album_tile_without_an_attachment_keeps_its_place() {
+        use kourier_viewmodel::timeline::AlbumBlock;
+        let tile = |id: Option<i64>| ImageBlock {
+            attachment: id.map(kourier_model::AttachmentId),
+            width: 100,
+            height: 50,
+            ..ImageBlock::default()
+        };
+        let album = AlbumBlock::new(vec![tile(Some(5)), tile(None), tile(Some(7))]);
+        let out = blocks(&[Block::Album(album)]);
+        let [
+            dto::Block::Album {
+                items, rows, total, ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("an album: {out:?}");
+        };
+        // The three tiles stay, in order: the rows (made over the three) point at the right ones.
+        assert_eq!(items.len(), 3);
+        assert_eq!(*total, 3);
+        assert_eq!(
+            items.iter().map(|i| i.media.attachment).collect::<Vec<_>>(),
+            [5, 0, 7]
+        );
+        assert_eq!(items[1].state, "nofile");
+        assert!(!items[1].media.thumb && !items[1].media.full && !items[1].ask);
+        let covered: u32 = rows.iter().map(|r| r.count).sum();
+        assert_eq!(covered, 3);
+    }
 
     #[test]
     fn avatar_keys_round_trip_to_their_handle() {

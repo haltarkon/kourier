@@ -815,6 +815,10 @@ pub enum QuitWork {
     Import,
     /// The contacts and groups a fresh link still fetches.
     Update,
+    /// Files are being prepared or uploaded. Only the restart question asks it
+    /// ([`crate::core_source::CoreSource::restart_question`]); the Qt quit question does not
+    /// know it. Its words claim nothing about after the restart.
+    Upload,
 }
 
 /// The question before the application quits while `work` runs. For an import and the update
@@ -846,6 +850,14 @@ pub fn quit_question(work: QuitWork) -> AbandonQuestion {
                 "Kourier is still importing your message history. It goes on at the next start.",
             ),
         ),
+        QuitWork::Upload => (
+            // No title: only the restart question asks this, and it sets its own title.
+            std::borrow::Cow::Borrowed(""),
+            trc(
+                "@info question before the application restarts while files are prepared or sent",
+                "Kourier is still preparing or sending your files. Restarting now interrupts that.",
+            ),
+        ),
         QuitWork::Update => (
             trc(
                 "@title:dialog question before the application quits while a new link fetches its contacts and groups",
@@ -862,6 +874,23 @@ pub fn quit_question(work: QuitWork) -> AbandonQuestion {
         text: text.into_owned(),
         confirm: trc("@action:button quit the application", "Quit").into_owned(),
         cancel: trc("@action:button", "Cancel").into_owned(),
+    }
+}
+
+/// The question before the application RESTARTS while `quit` still has work running (the one
+/// [`quit_question`] words): the Qt window's `MainWindow.restartAsking` puts "Restart Kourier?"
+/// over the same text and cancel button and "Restart" as the confirming one; the VS Code engine
+/// asks the same through `login.accept`. The default answer keeps the application running.
+pub fn restart_question(quit: AbandonQuestion) -> AbandonQuestion {
+    AbandonQuestion {
+        title: trc(
+            "@title:window question before the application restarts while work runs",
+            "Restart Kourier?",
+        )
+        .into_owned(),
+        text: quit.text,
+        confirm: trc("@action:button restart the application", "Restart").into_owned(),
+        cancel: quit.cancel,
     }
 }
 
@@ -882,6 +911,20 @@ mod tests {
 
     const A: AccountId = AccountId(1);
     const B: AccountId = AccountId(2);
+
+    /// The restart question keeps what the quit question says about the work and its cancel
+    /// button, and has its own title and confirming button (the Qt window's `restartAsking`).
+    #[test]
+    fn the_restart_question_is_the_quit_question_with_restart_words() {
+        let quit = quit_question(QuitWork::History);
+        let q = restart_question(quit.clone());
+        assert_eq!(q.text, quit.text);
+        assert_eq!(q.cancel, quit.cancel);
+        assert_eq!(q.title, "Restart Kourier?");
+        assert_eq!(q.confirm, "Restart");
+        assert_ne!(q.title, quit.title);
+        assert_ne!(q.confirm, quit.confirm);
+    }
 
     fn downloading(done: u64, total: Option<u64>) -> HistoryTransfer {
         HistoryTransfer::Downloading { done, total }

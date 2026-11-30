@@ -27,6 +27,7 @@ mod appimage;
 mod cleaned;
 mod demo;
 mod dist;
+mod dist_engine;
 mod emoji;
 #[cfg(test)]
 mod filter_model;
@@ -125,11 +126,12 @@ fn real_main() -> Result<()> {
         Some("i18n") => i18n::i18n(&args[1..]),
         Some("emoji") => emoji::emoji(&args[1..]),
         Some("dist") => dist::dist(&args[1..]),
+        Some("dist-engine") => dist_engine::dist_engine(&args[1..]),
         Some("install") => install::install(&args[1..]),
         Some("uninstall") => install::uninstall(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci [--quick [--since <rev>]] [--keep-target] [--no-wait] [--force]|lock [--no-wait] -- <command>|prune [--dry-run]|deps-check|symbols-check [binary]|shots [dir] [--page a,b] [--theme light|dark] [--size wide|narrow] [--jobs N] [--no-build] [--accept] [--no-compare] [--no-wait] [--matrix [--variant a,b]]|demo [--out <dir>] [--interactive]|smoke <start|step|steps|state|report|stop|backup|wipe|rehearse> …|wa-run <start|tail|step|steps|state|report|stop|backup|wipe|rehearse> …|tg-run <connect|rehearse|wipe|ranges> …|threema-run <start|id|answer|step|steps|state|report|stop|backup|wipe|rehearse> …|perf [--out <file>] [--quick] [--report-only]|tdlib <build [--jobs N] [--fetch-gperf] [--detach|--foreground] [--unpatched]|check [--lib <path>] [--unpatched]|path [--unpatched]>|i18n <extract|check|build [--out <dir>]>|emoji|install (--prefix <dir>|--user)|uninstall (--prefix <dir>|--user)|dist [--out <dir>] [--release] [--allow-dirty] [--allow-paths] [--no-build] [--no-appimage]>"
+                "usage: cargo xtask <ci [--quick [--since <rev>]] [--keep-target] [--no-wait] [--force]|lock [--no-wait] -- <command>|prune [--dry-run]|deps-check|symbols-check [binary]|shots [dir] [--page a,b] [--theme light|dark] [--size wide|narrow] [--jobs N] [--no-build] [--accept] [--no-compare] [--no-wait] [--matrix [--variant a,b]]|demo [--out <dir>] [--interactive]|smoke <start|step|steps|state|report|stop|backup|wipe|rehearse> …|wa-run <start|tail|step|steps|state|report|stop|backup|wipe|rehearse> …|tg-run <connect|rehearse|wipe|ranges> …|threema-run <start|id|answer|step|steps|state|report|stop|backup|wipe|rehearse> …|perf [--out <file>] [--quick] [--report-only]|tdlib <build [--jobs N] [--fetch-gperf] [--detach|--foreground] [--unpatched]|check [--lib <path>] [--unpatched]|path [--unpatched]>|i18n <extract|check|build [--out <dir>]>|emoji|install (--prefix <dir>|--user)|uninstall (--prefix <dir>|--user)|dist [--out <dir>] [--release] [--allow-dirty] [--allow-paths] [--no-build] [--no-appimage]|dist-engine [--out <dir>] [--allow-dirty]>"
             );
             std::process::exit(2);
         }
@@ -493,6 +495,7 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
                 "kourier-app",
                 "kourier-viewmodel",
                 "kourier-model",
+                "kourier-media",
                 "kourier-wire",
             ][..],
         ),

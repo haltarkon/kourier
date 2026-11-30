@@ -393,6 +393,64 @@ impl FileStrip {
     }
 }
 
+/// One choice of the setting "Files with location data", with its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationSettingChoice {
+    /// The choice.
+    pub pref: LocationPref,
+    /// The menu entry ("Ask each time").
+    pub label: String,
+    /// The sentence that says what it does.
+    pub detail: String,
+}
+
+/// The setting "Files with location data" as a front-end without Settings page shows it:
+/// the title, the choice that stands and every choice with its words. The words are the Qt
+/// settings page's own (same context and text, `SettingsPage.qml`), so the catalogs hold
+/// them once; a test compares them with that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationSetting {
+    /// "Files with location data".
+    pub title: String,
+    /// The choice that stands.
+    pub value: LocationPref,
+    /// Ask each time, Always send, Never send, in this order.
+    pub choices: Vec<LocationSettingChoice>,
+}
+
+/// The words of the setting "Files with location data" with `value` standing.
+pub fn location_setting(value: LocationPref) -> LocationSetting {
+    let entries = [
+        (
+            LocationPref::Ask,
+            trc("@item:inlistbox", "Ask each time").into_owned(),
+            trc("@info", "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged.").into_owned(),
+        ),
+        (
+            LocationPref::Always,
+            trc("@item:inlistbox", "Always send").into_owned(),
+            trc("@info", "Files Kourier cannot clean are sent with their location, without a question.").into_owned(),
+        ),
+        (
+            LocationPref::Never,
+            trc("@item:inlistbox", "Never send").into_owned(),
+            trc("@info", "Files Kourier cannot clean stay in the list; everything else is sent.").into_owned(),
+        ),
+    ];
+    LocationSetting {
+        title: trc("@label:listbox", "Files with location data").into_owned(),
+        value,
+        choices: entries
+            .into_iter()
+            .map(|(pref, label, detail)| LocationSettingChoice {
+                pref,
+                label,
+                detail,
+            })
+            .collect(),
+    }
+}
+
 /// His sentence for one file, by what it is (QH1, the audio answer, BQ4).
 fn one_file_text(file: &StripFile) -> String {
     if file.archive {
@@ -877,5 +935,67 @@ mod tests {
         };
         let all = format!("{question:?} {asked:?} {send:?}");
         assert!(!all.contains("secret"), "{all}");
+    }
+
+    #[test]
+    fn the_setting_has_the_three_choices_with_the_settings_pages_words() {
+        let s = location_setting(LocationPref::Never);
+        assert_eq!(s.title, "Files with location data");
+        assert_eq!(s.value, LocationPref::Never);
+        let got: Vec<(&str, &str, &str)> = s
+            .choices
+            .iter()
+            .map(|c| (c.pref.word(), c.label.as_str(), c.detail.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "ask",
+                    "Ask each time",
+                    "When Kourier finds where a photo, video or file was taken, it asks before sending it unchanged."
+                ),
+                (
+                    "always",
+                    "Always send",
+                    "Files Kourier cannot clean are sent with their location, without a question."
+                ),
+                (
+                    "never",
+                    "Never send",
+                    "Files Kourier cannot clean stay in the list; everything else is sent."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_words_of_the_setting_are_the_qml_pages_letter_for_letter() {
+        let qml = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../kourier-qt/qml/settings/SettingsPage.qml"),
+        )
+        .expect("SettingsPage.qml");
+        let s = location_setting(LocationPref::Ask);
+        let one = |ctx: &str, text: &str| format!("L10n.i18nc(\"{ctx}\", \"{text}\")");
+        assert!(qml.contains(&one("@label:listbox", &s.title)));
+        for c in &s.choices {
+            assert!(
+                qml.contains(&one("@item:inlistbox", &c.label)),
+                "{}",
+                c.label
+            );
+            assert!(qml.contains(&one("@info", &c.detail)), "{}", c.detail);
+        }
+    }
+
+    #[test]
+    fn the_wire_words_parse_one_way() {
+        for p in LocationPref::ALL {
+            assert_eq!(LocationPref::from_word(p.word()), Some(p));
+        }
+        for bad in ["", "Ask", "ASK", "sometimes", " never", "never "] {
+            assert_eq!(LocationPref::from_word(bad), None, "{bad:?}");
+        }
     }
 }

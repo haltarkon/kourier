@@ -1,9 +1,15 @@
 //! The private socket: `$XDG_RUNTIME_DIR/kourier-vscode/engine.sock`, mode 0600 in a directory
 //! of mode 0700 owned by us, and a lock beside it (`engine.sock.lock`, `flock`) so that one
 //! engine serves one socket: a second one finds the lock held and exits.
+//!
+//! A restart (X4d) keeps the lock across the `exec`: the old engine removes the socket file,
+//! clears the close-on-exec flag of the lock's descriptor alone ([`Bound::keep_lock_across_exec`];
+//! the listener stays close-on-exec) and execs; the new process finds that descriptor
+//! ([`inherited_lock`]) and binds the same path. In the gap a client finds no socket (its
+//! connect is refused) and a second engine finds the lock held (it exits 3).
 
 use std::fs::{self, File, OpenOptions};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -51,7 +57,10 @@ pub struct Bound {
     pub listener: UnixListener,
     /// The socket's path (removed by [`Bound::remove`]).
     pub path: PathBuf,
-    _lock: File,
+    lock: File,
+    /// The lock came from the process that restarted into this one (it is logged once the
+    /// log is up: `bind` runs before the app starts it).
+    pub adopted: bool,
 }
 
 impl Bound {
@@ -59,6 +68,74 @@ impl Bound {
     pub fn remove(&self) {
         let _ = fs::remove_file(&self.path);
     }
+
+    /// Lets the lock's descriptor (and so the lock) survive an `exec`: the new engine of a
+    /// restart takes it over ([`inherited_lock`]). Only this descriptor: the listener and
+    /// every other descriptor stay close-on-exec.
+    pub fn keep_lock_across_exec(&self) -> std::io::Result<()> {
+        set_cloexec(self.lock.as_raw_fd(), false)
+    }
+}
+
+/// Sets or clears `FD_CLOEXEC` on `fd`.
+fn set_cloexec(fd: libc::c_int, on: bool) -> std::io::Result<()> {
+    // SAFETY: F_GETFD and F_SETFD only read and write the descriptor's flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = if on {
+            flags | libc::FD_CLOEXEC
+        } else {
+            flags & !libc::FD_CLOEXEC
+        };
+        if libc::fcntl(fd, libc::F_SETFD, flags) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The lock a restarting engine handed over: a descriptor of this process WITHOUT close-on-exec
+/// that is the lock file at `lock_path` (same device and inode) and whose lock is ours (a
+/// non-blocking `flock` on it succeeds: the lock belongs to the open file description the old
+/// process held). It is made close-on-exec again and owned. `None` on a fresh start.
+fn inherited_lock(lock_path: &Path) -> Option<File> {
+    let want = fs::metadata(lock_path).ok()?;
+    for entry in fs::read_dir("/proc/self/fd").ok()?.flatten() {
+        let Some(fd) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<libc::c_int>().ok())
+        else {
+            continue;
+        };
+        // SAFETY: F_GETFD only reads the flags; a descriptor that closed meanwhile fails.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+            continue;
+        }
+        // SAFETY: an all-zero stat is a valid value; fstat writes it for an open descriptor.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0
+            || st.st_dev != want.dev()
+            || st.st_ino != want.ino()
+        {
+            continue;
+        }
+        // SAFETY: the descriptor is open; LOCK_NB never blocks.
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            continue;
+        }
+        if set_cloexec(fd, true).is_err() {
+            continue;
+        }
+        // SAFETY: the descriptor is open, inherited across the exec and owned by nothing else
+        // in this process (nothing opened it here); the File closes it.
+        return Some(unsafe { File::from_raw_fd(fd) });
+    }
+    None
 }
 
 /// Takes the lock and binds `path`.
@@ -83,22 +160,34 @@ pub fn bind(path: &Path) -> Result<Bound, BindError> {
     }
     let mut lock_name = path.file_name().unwrap_or_default().to_owned();
     lock_name.push(".lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(dir.join(lock_name))
-        .map_err(|e| BindError::Io("open the lock", e))?;
-    // SAFETY: the descriptor is open for the call.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-            BindError::Running
-        } else {
-            BindError::Io("take the lock", e)
-        });
-    }
+    let lock_path = dir.join(lock_name);
+    // A restart's new process holds the lock already (the old one kept it across the exec).
+    let mut adopted = false;
+    let lock = match inherited_lock(&lock_path) {
+        Some(lock) => {
+            adopted = true;
+            lock
+        }
+        None => {
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(&lock_path)
+                .map_err(|e| BindError::Io("open the lock", e))?;
+            // SAFETY: the descriptor is open for the call.
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let e = std::io::Error::last_os_error();
+                return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    BindError::Running
+                } else {
+                    BindError::Io("take the lock", e)
+                });
+            }
+            lock
+        }
+    };
     // We hold the lock: a socket file there is a dead engine's.
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -112,7 +201,8 @@ pub fn bind(path: &Path) -> Result<Bound, BindError> {
     Ok(Bound {
         listener,
         path: path.to_owned(),
-        _lock: lock,
+        lock,
+        adopted,
     })
 }
 
@@ -137,6 +227,35 @@ mod tests {
         let stale = bind(&path).unwrap();
         assert!(path.exists());
         drop(stale);
+    }
+
+    /// The lock of a restart: kept across the exec (here: the descriptor's close-on-exec flag
+    /// cleared and the `Bound` forgotten, as an exec forgets it), the next bind takes it over and
+    /// makes it close-on-exec again; another engine still finds it held. Without the flag cleared
+    /// nothing is taken over (a fresh start's descriptors are never adopted).
+    #[test]
+    fn a_restart_takes_the_lock_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("run").join("engine.sock");
+        let old = bind(&path).unwrap();
+        let fd = old.lock.as_raw_fd();
+        old.remove();
+        // Not handed over: a bind finds the lock held.
+        assert!(matches!(bind(&path), Err(BindError::Running)));
+        old.keep_lock_across_exec().unwrap();
+        let Bound { listener, lock, .. } = old;
+        drop(listener);
+        std::mem::forget(lock);
+        let new = bind(&path).expect("the kept lock is taken over");
+        assert!(new.adopted, "said to be taken over");
+        assert_eq!(new.lock.as_raw_fd(), fd, "the same descriptor");
+        // SAFETY: F_GETFD only reads the flags of an open descriptor.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "close-on-exec again");
+        assert!(path.exists());
+        assert!(matches!(bind(&path), Err(BindError::Running)));
+        drop(new);
+        drop(bind(&path).expect("free after the new engine"));
     }
 
     #[test]

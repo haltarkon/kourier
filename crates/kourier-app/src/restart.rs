@@ -81,6 +81,17 @@ impl Restart {
         })
     }
 
+    /// The restart of a front-end that starts again with its WHOLE command line (`kourier-engine`
+    /// after "Turn On and Restart": the same profile, socket and options, a fixture's with one
+    /// flag more, which the caller adds): `exe` (by its plain path after a package update) with
+    /// `args` as they are. The environment rule is [`exec`](Self::exec)'s, the same as a session's.
+    pub fn same_command(exe: &Path, args: Vec<OsString>) -> Self {
+        Self {
+            program: still_there(exe),
+            args,
+        }
+    }
+
     /// Replaces this process by the new one. `unset` are the environment variables Kourier
     /// itself set for its own use (`kourier_qt::env_set_by_kourier`): the new process starts
     /// without them, so it prepares its environment as a first start does. Returns only when
@@ -119,7 +130,16 @@ fn still_there(exe: &Path) -> PathBuf {
     const DELETED: &str = " (deleted)";
     let text = exe.to_string_lossy();
     match text.strip_suffix(DELETED) {
-        Some(plain) if !exe.exists() => PathBuf::from(plain),
+        Some(plain) if !exe.exists() => {
+            let plain = PathBuf::from(plain);
+            if plain.exists() {
+                plain
+            } else {
+                // The directory went away too (an extension update removed the old versioned
+                // folder): Linux still starts the deleted binary through its own link.
+                PathBuf::from("/proc/self/exe")
+            }
+        }
         _ => exe.to_path_buf(),
     }
 }
@@ -174,6 +194,27 @@ mod tests {
         }
     }
 
+    /// A front-end that restarts with its whole command line keeps every argument, in order, and
+    /// starts the binary by its plain path after a package update replaced it.
+    #[test]
+    fn the_same_command_keeps_every_argument() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("kourier-engine");
+        std::fs::write(&real, b"#!/bin/sh\n").expect("write");
+        let gone = PathBuf::from(format!("{} (deleted)", real.display()));
+        let list = args(&[
+            "--socket",
+            "/run/x.sock",
+            "--fixture",
+            "--fixture-whatsapp-on",
+        ]);
+        let restart = Restart::same_command(&gone, list.clone());
+        assert_eq!(restart.program, real);
+        assert_eq!(restart.args, list);
+        let command = restart.command_now(&[]);
+        assert_eq!(removed(&command), secret_names());
+    }
+
     /// The path of a binary a package update replaced is the plain one when that exists.
     #[test]
     fn a_replaced_binary_is_started_by_its_plain_path() {
@@ -187,6 +228,18 @@ mod tests {
         let odd = dir.path().join("a (deleted)");
         std::fs::write(&odd, b"x").expect("write");
         assert_eq!(still_there(&odd), odd);
+    }
+
+    /// A deleted binary whose directory is gone too (an extension update removed the old folder)
+    /// is started through the process's own link, which Linux still resolves.
+    #[test]
+    fn a_binary_whose_folder_went_away_is_started_through_proc_self_exe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gone = dir
+            .path()
+            .join("old-version")
+            .join("kourier-engine (deleted)");
+        assert_eq!(still_there(&gone), PathBuf::from("/proc/self/exe"));
     }
 
     /// What the new process does NOT inherit: the names `env_remove` took out of its copy.

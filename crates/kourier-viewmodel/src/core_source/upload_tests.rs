@@ -588,3 +588,130 @@ fn measure_a_report_on_a_300_row_chat_with_a_31_picture_album() {
         rebuild.elapsed().as_micros(),
     );
 }
+
+// ---- the restart question knows uploads, the quit question does not (X4c1) ----
+
+#[test]
+fn the_restart_question_asks_while_files_upload_in_any_chat_and_not_after() {
+    let (store, _) = store(true, true);
+    let (mut src, _sent) = open(&store);
+    assert!(src.restart_question().is_none());
+    // A message of a chat that is NOT open (nothing of it is in the window).
+    let elsewhere = MessageId(999_001);
+    upload(&mut src, elsewhere, 7, 10, 100);
+    let q = src.restart_question().expect("asks while it uploads");
+    assert_eq!(q.title, "Restart Kourier?");
+    assert!(q.text.contains("files"), "the words name the files");
+    assert!(
+        !q.text.to_lowercase().contains("again"),
+        "no claim about after the restart"
+    );
+    assert!(
+        src.quit_question().is_none(),
+        "Qt's quit question ignores uploads"
+    );
+    // What the open timeline shows is untouched: no live bytes for a message it does not hold.
+    assert!(src.upload_bytes(AttachmentId(7)).is_none());
+    // The final report ends it.
+    transmit(&mut src, elsewhere, 1.0, Some(SendPhase::Uploading));
+    assert!(src.restart_question().is_none());
+    // A backend that reports only the phases.
+    transmit(&mut src, elsewhere, 0.0, Some(SendPhase::Preparing));
+    assert!(src.restart_question().is_some());
+    transmit(&mut src, elsewhere, 0.5, Some(SendPhase::Uploading));
+    assert!(src.restart_question().is_some());
+    transmit(&mut src, elsewhere, 0.2, Some(SendPhase::RefreshingGroup));
+    assert!(src.restart_question().is_none());
+    assert!(src.quit_question().is_none());
+}
+
+#[test]
+fn the_restart_question_asks_while_files_are_prepared_and_not_after() {
+    let (store, _) = store(false, false);
+    let (mut src, sent) = open(&store);
+    src.send_files(
+        CONV,
+        vec![std::path::PathBuf::from("/t/a.jpg")],
+        Vec::new(),
+        Vec::new(),
+        "",
+        None,
+    )
+    .expect("sent");
+    assert!(src.restart_question().is_some());
+    assert!(
+        src.quit_question().is_none(),
+        "Qt's quit question ignores files"
+    );
+    let request = sent
+        .borrow()
+        .iter()
+        .find_map(|c| match c {
+            UiCommand::SendFiles { request, .. } => Some(*request),
+            _ => None,
+        })
+        .expect("sent");
+    src.on_event(&UiEvent::FilesStored {
+        conv: CONV,
+        request,
+        messages: Vec::new(),
+    });
+    assert!(src.restart_question().is_none());
+}
+
+#[test]
+fn a_stopped_upload_of_another_chat_leaves_the_restart_question() {
+    use super::tests::{message, result, take_queries};
+    use kourier_core::facade::{QueryData, TimelinePage};
+    let (store, _) = store(false, false);
+    let (mut src, sent) = open(&store);
+    take_queries(&sent);
+    let other = ConversationId(2);
+    let mut row = message(2, 1, false);
+    make_pending(&mut row, true, None);
+    let id = row.id;
+    upload(&mut src, id, 7, 10, 100);
+    assert!(src.restart_question().is_some());
+    let page = |rows| {
+        QueryData::MessagesByIds(TimelinePage {
+            conv: other,
+            rows,
+            has_older: false,
+            has_newer: false,
+            now: super::tests::NOW,
+        })
+    };
+    // The row changes while it still sends: the set keeps it.
+    src.on_event(&UiEvent::MessagesChanged {
+        conv: other,
+        ids: vec![id],
+    });
+    let q = take_queries(&sent);
+    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!(q[0].0.model, MODEL_UPLOADING);
+    src.on_event(&result(q[0].0, page(vec![row.clone()])));
+    assert!(src.restart_question().is_some(), "still on its way");
+    // The X: the message is taken back, no final report ever comes, the row changes.
+    src.on_event(&UiEvent::MessagesChanged {
+        conv: other,
+        ids: vec![id],
+    });
+    let q = take_queries(&sent);
+    assert_eq!(q.len(), 1, "{q:?}");
+    let mut stopped = row;
+    make_pending(&mut stopped, false, None);
+    src.on_event(&result(q[0].0, page(vec![stopped])));
+    assert!(
+        src.restart_question().is_none(),
+        "a stopped upload no longer blocks a restart"
+    );
+    // A deleted message (absent from the read) leaves too.
+    upload(&mut src, id, 7, 10, 100);
+    src.on_event(&UiEvent::MessagesChanged {
+        conv: other,
+        ids: vec![id],
+    });
+    let q = take_queries(&sent);
+    src.on_event(&result(q[0].0, page(vec![])));
+    assert!(src.restart_question().is_none());
+}

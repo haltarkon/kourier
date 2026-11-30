@@ -27,7 +27,7 @@ pub use export::{
     save_to,
 };
 pub use format::{CHUNK_SIZE, HEADER_LEN, MAGIC, VERSION};
-pub use media::{MediaCache, MediaFile};
+pub use media::{MediaCache, MediaFile, is_memory_dir};
 pub use reader::BlobReader;
 pub use store::{BlobId, BlobStore};
 pub use writer::BlobWriter;

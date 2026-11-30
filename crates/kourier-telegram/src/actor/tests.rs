@@ -412,3 +412,20 @@ fn one_commit_per_burst() {
     group.stage(store::Staged::default(), 0);
     assert!(group.is_empty(), "an empty stage stages nothing");
 }
+
+/// The answer's arm of a thread that stops for `pause` between the two things one poll of it does:
+/// the request goes out, then the slot is looked at. The frames and the answer the helper writes in
+/// that time all arrive between the loop's look at the frames and its look at the answer.
+pub(super) async fn paused(
+    fut: &mut Answer,
+    pause: std::time::Duration,
+) -> Result<Value, LinkError> {
+    if !pause.is_zero() {
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx))).await;
+        if let std::task::Poll::Ready(result) = first {
+            return result;
+        }
+        std::thread::sleep(pause);
+    }
+    fut.as_mut().await
+}

@@ -43,10 +43,12 @@ use crate::i18n::{trc, trfc, trnc};
 use crate::media::{icon_for_file_name, kind_for_file_name, kind_name};
 use crate::time::file_size;
 
+pub mod composer;
 mod location;
 
 pub use location::{
-    AskedFile, LocationAnswer, LocationOutcome, LocationQuestion, LocationSend, LocationSnapshot,
+    AskedFile, LocationAnswer, LocationOutcome, LocationQuestion, LocationSend, LocationSetting,
+    LocationSettingChoice, LocationSnapshot, location_setting,
 };
 
 /// One file waiting in the strip.
@@ -412,6 +414,10 @@ pub struct PlanRequest {
     pub caption_text: Option<String>,
     /// The send would quote a message.
     pub reply: bool,
+    /// The caption is Markdown (the VS Code engine's composer): `caption_text` is read with
+    /// `markdown_in::parse`, and the plan counts its parsed body. The strip of the Qt composer
+    /// never sets it.
+    pub markdown: bool,
 }
 
 impl std::fmt::Debug for PlanRequest {
@@ -423,6 +429,7 @@ impl std::fmt::Debug for PlanRequest {
             .field("caption", &self.caption)
             .field("long_caption", &self.caption_text.is_some())
             .field("reply", &self.reply)
+            .field("markdown", &self.markdown)
             .finish()
     }
 }
@@ -500,6 +507,8 @@ pub struct FileStrip {
     caption: bool,
     /// The caption, kept only while it is longer than one message (see [`PlanRequest`]).
     caption_text: Option<String>,
+    /// The caption is Markdown ([`PlanRequest::markdown`]); false unless [`Self::set_markdown`].
+    markdown: bool,
     reply: bool,
     messages: usize,
     lead_text: bool,
@@ -718,6 +727,20 @@ impl FileStrip {
         true
     }
 
+    /// The caption is Markdown from now on (the engine's composer says so once; Qt never
+    /// calls this). Returns whether a new plan is needed.
+    pub fn set_markdown(&mut self, markdown: bool) -> bool {
+        if self.markdown == markdown {
+            return false;
+        }
+        self.markdown = markdown;
+        if self.files.is_empty() || !self.caption {
+            return false;
+        }
+        self.changed();
+        true
+    }
+
     /// What to ask the core for when the plan is not current; `None` when it is (or nothing
     /// waits).
     pub fn plan_request(&self) -> Option<PlanRequest> {
@@ -732,6 +755,7 @@ impl FileStrip {
             caption: self.caption,
             caption_text: self.caption_text.clone(),
             reply: self.reply,
+            markdown: self.markdown,
         })
     }
 
@@ -1688,6 +1712,26 @@ pub enum LocationPref {
     Always,
     /// Never send: such files stay in the list.
     Never,
+}
+
+impl LocationPref {
+    /// Every choice, in the order Settings lists them.
+    pub const ALL: [LocationPref; 3] = [Self::Ask, Self::Always, Self::Never];
+
+    /// The word the wire uses for it (`ask`, `always`, `never`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    /// The choice a wire word names; `None` for any other word. The one parse of the three
+    /// words: `strip.answerLocation`'s `remember` and `prefs.set` both use it.
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.word() == word)
+    }
 }
 
 /// The notice after a send that kept `held` files back for their location; empty for none.

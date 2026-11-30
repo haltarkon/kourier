@@ -134,6 +134,40 @@ pub fn synthetic_image_claiming(
     }
 }
 
+/// An incoming animated GIF of `frames` frames (the fixtures' GIFs and GIF stickers); its
+/// download yields exactly those bytes.
+pub fn synthetic_gif(width: u32, height: u32, seed: u64, frames: u32) -> Attachment {
+    let bytes = kourier_media::sample_animated_gif(width, height, seed, frames).unwrap_or_default();
+    Attachment {
+        kind: AttachmentKind::Gif,
+        mime: "image/gif".into(),
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        dims: Some((width, height)),
+        remote: Some(Pointer::Data { bytes }.to_blob()),
+        ..Attachment::default()
+    }
+}
+
+/// An incoming video clip with a blurhash, so the timeline can draw its placeholder before it
+/// is downloaded. Videos wait for a click by the default policy. The bytes are
+/// [`kourier_media::sample_clip`]: a structural MP4 for wire and metadata tests, NOT playable,
+/// and it carries a made-up location. No playable sample is in the tree.
+pub fn synthetic_clip(blurhash: &str) -> Attachment {
+    let bytes = kourier_media::sample_clip(kourier_media::SampleLocated::Clip)
+        .map(|c| c.bytes)
+        .unwrap_or_default();
+    Attachment {
+        kind: AttachmentKind::Video,
+        mime: "video/mp4".into(),
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        dims: Some((640, 360)),
+        duration_ms: Some(4_000),
+        blurhash: Some(blurhash.to_owned()),
+        remote: Some(Pointer::Data { bytes }.to_blob()),
+        ..Attachment::default()
+    }
+}
+
 /// An incoming file attachment of `len` deterministic bytes.
 pub fn synthetic_file(name: &str, mime: &str, len: u64, seed: u64) -> Attachment {
     Attachment {

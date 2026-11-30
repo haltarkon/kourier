@@ -2956,7 +2956,7 @@ the composer said the user agreed.
   the archive's row carries "location inside" (`Packed.located`, `StripFile::archive_located`, ORed
   into the archive's verdict, because the core sees only a zip). The archive keeps what the packer
   found when a send of it comes back: the controller remembers `archive_located` per sent archive
-  (`PastedOut`, until the request is over) and hands it to `FileStrip::add_handed` /
+  (`PastedOut` of `files/composer.rs`, until the request is over) and hands it to `FileStrip::add_handed` /
   `restore_refused` (`HandedFile::archive`), so a refused send (a deleted quote, a file the network
   cannot take) does not turn the archive into a plain file that leaves unasked; the core cannot see
   inside a zip. `kourier-app` reaches the look through the facade: no crate edge to `kourier-media`.
@@ -5140,7 +5140,7 @@ line and `files.rowHeight`, and the list is at most 4.5 rows high (`min(max(cont
 rowHeight), 4.5 rows)`), so lists without such rows did not move (U2, UR1: a cap of three cut the
 setting's name in Ukrainian narrow at 14 pt). What Send does follows the setting "Files with
 location data" (§8.9), read at the press from the desktop handle (no app: Ask); the decision is
-`ComposerRust::files_send`, pure and unit-tested:
+`ComposerFiles::send` (`kourier_viewmodel::files::composer`, below the seam since X4c0), pure and unit-tested:
 
 - Ask each time: a located file that goes opens `dialogs/LocationQuestionDialog.qml`, created lazily
   by `Composer.syncLocationDialog()` on `locationAsking` beside the folder question (it waits while
@@ -5865,6 +5865,15 @@ look, bold, with a pointer cursor on hover.
   a mention the text's ink and no underline (Qt would paint an anchor in the link color, underlined), so the look
   is the one it had as plain bold text (`models` check "a mention keeps the look of the text"); the pointer cursor is the
   TextEdit's hovered-link cursor.
+- *A link under a spoiler.* A link any part of which lies under a spoiler (a bare address or a `[text](url)` range) is
+  no link on ANY of its parts: `richtext::render` writes no `<a href>` around its visible parts and lists it nowhere in
+  `RichText.links` (the same rule for Copy Link Address), so the hidden text cannot show in a hover, in the Open Link?
+  question or in what a click opens, in either front-end. The visible part is drawn as plain text. A link with no
+  spoiled part is unchanged, and so is a mention (not a link). A second range with the same address counts as the
+  same link (the rule goes by the address). The rule looks at EVERY link range and every bare address that overlaps a
+  spoiler by one byte or more (`Runs::spoiled_hrefs`), not only the link a visible run carries: an outer link under an
+  inner spoiled one loses its address too. A "Read more" cut takes the spoiled addresses from the WHOLE text, so a link
+  before the cut whose address a spoiler after the cut covers is no link in the cut part.
 - *Test and fixture.* `chat_ui.rs` steps `snOpen` to `snForged` and the fix-round steps `sx*` (after P2's `mlClosed`; they also cover a run of two rows, right to left, the open group's row, the keyboard's way back, the stack over a members search, an index that is no mention and the cursor): name, picture, a second
   sender (her timer combo changes her chat), the three popups over name and picture, the group page replaced by a
   sender's page and a member's page replaced likewise, the two mentions of one text (A, you), a mention under a
@@ -6297,7 +6306,7 @@ The layout is plain Rust below the seam (no Qt, no I/O, no core calls); the Qt l
 - C++ shim (`cpp/imageprovider.{h,cpp}`, `.qt_module("Quick")`): a `QQuickAsyncImageProvider` for
   `image://kourier/{att,thumb,blurhash}/<attachment id>?v=<rev>` and
   `image://kourier/avatar/<handle>?v=<rev>`. Each request runs on the provider's own 3-thread pool
-  and calls the Rust reader (`kourier-qt/src/media.rs`) through a function pointer. Rust decrypts
+  and calls the Rust reader (`kourier-qt/src/media.rs`, which frames what `kourier_app::picture::resolve` yields: the Qt-free reader moved below the seam in X4a) through a function pointer. Rust decrypts
   the `kourier-blob` file into memory and returns `[format, flags, codec]` + the still encoded file
   (or RGBA pixels for a blurhash or a tile); C++ decodes at `requestedSize` (cover, no upscaling,
   EXIF orientation; a cover within one pixel of the request on both sides, when the item is not
@@ -6361,7 +6370,7 @@ The layout is plain Rust below the seam (no Qt, no I/O, no core calls); the Qt l
   (`Composer.deleteNoteRequested` -> `ChatPage` -> `TimelineView.deleteFor`; U2); the `late` and `latenote` cases of
   `wait_ui` show both.
 - Decoder allow-list: Qt never picks an image decoder by content, because the installed image
-  plugins include EPS (runs Ghostscript), PDF, SVG, camera raw and PSD. `Codec::sniff` (Rust) tells
+  plugins include EPS (runs Ghostscript), PDF, SVG, camera raw and PSD. `Codec::sniff` (Rust, `kourier_app::picture`) tells
   JPEG, PNG, GIF, WebP, BMP, HEIF, AVIF or JXL from the first bytes, never from the sender's MIME
   type or file name, and `QImageReader` gets exactly that format with
   `setAutoDetectImageFormat(false)`. Any other content shows the blurhash or a grey tile
@@ -6665,14 +6674,23 @@ and the pointer's choice of a zone, the hosts that reparent a page. A second fro
 
 **Known debts,** allowed until a second front-end starts (each is a move, not a redesign):
 `RichText.html` is Qt's HTML subset with UTF-16 spoiler spans; media references are
-`image://kourier/…` strings; icon keys are Breeze names; the picture reader with
-`Codec::sniff`, `MediaRequests`, `PastedOut` and the composer's session state live in
-`kourier-qt`; launch parsing lives in the `kourier` binary.
+`image://kourier/…` strings (Qt's own: the engine addresses attachments by id, never by those
+strings); icon keys are Breeze names; launch parsing lives in the `kourier` binary.
 
 **Status, 2026-10-08:** the seam holds, and `cargo xtask deps-check` enforces R1 (with
 build dependencies and through other crates; `kourier-coexist` is the one named exception)
 and R3 (`xtask/src/seam.rs`: today's listed files are `pump.rs`, `shared.rs`, `media.rs`
-and `dev/protocol.rs` of `kourier-qt`). KDE Frameworks are linked by `kourier-qt` only.
+and `dev/protocol.rs` of `kourier-qt`).
+
+**Status, 2026-11-28 (X4a, part 1):** the Qt-free picture reader moved below the seam into
+`kourier_app::picture` (`Codec` with `sniff`, `sniff_file`, `ReadError`, `MediaStore` and its impl
+for `AppHandle`, `Request::parse`, `Image`, `resolve`, the blurhash stand-in) and the
+bookkeeping of `OpenMedia` answers into `kourier_app::open_media` (`MediaRequests`, `Delivery`,
+`Unanswered`, `ExternalTarget`: every answer goes to the oldest request for its attachment, every
+answered open needs one `CloseMedia`). `kourier-qt/src/media.rs` keeps only the C++ framing
+(`into_payload`, `ENCODED_HEADER`, `FORMAT_*`, `FLAG_*`), the provider's global store
+(`set_store`, `read`) and `note_copy`/`take_copy`; the `image://kourier/` strings stay Qt's.
+`kourier_media::preview` makes the still or kept animation a front-end sends over a wire. KDE Frameworks are linked by `kourier-qt` only.
 Below the seam: the installable `Translator` (§9.5), `kourier_app::about` (`AboutInfo`,
 `about::info()`: names, the workspace version, the summary, the SPDX licence, a copyright
 line, no links and no authors yet), `kourier_app::process::install_panic_hook(sink)`, and
@@ -6700,7 +6718,20 @@ like any crate below the seam) and reads the core only through the facade.
   `--grace`), at `engine.stop`, at SIGTERM or SIGINT (a pipe the handler writes, read by a
   thread) and when the core ends; it then tells every client `engine.closing` with the reason,
   removes the socket while it still holds the lock, lets the writers drain (2 s at most) and
-  shuts the app down. Exit codes: 0 stopped, 1 failed, 2 bad arguments, 3 already running.
+  shuts the app down. Exit codes: 0 stopped, 1 failed (a restart that could not start the new
+  engine too), 2 bad arguments, 3 already running. A RESTART (X4d, `engine.closing` with
+  `restart`, after an accepted warning turned a network on) removes the socket file BEFORE the
+  clients hear the bye (a client that reconnects at once is refused, never taken by the going
+  listener), drains the writers, shuts the app down (a fixture's temporary profile goes with the
+  `App`: an exec runs no destructor), clears `FD_CLOEXEC` on the lock's descriptor alone and
+  execs the same program with the same arguments (`kourier_app::restart::Restart::same_command`:
+  the development secrets of `SECRETS` and the variables the engine set itself never reach the
+  new process); the PID stays. The new engine's `socket::bind` adopts the inherited lock (a
+  descriptor of this process without close-on-exec that is `engine.sock.lock` by device and inode
+  and whose `flock` is ours) and binds the same path; the listener and every other descriptor were
+  close-on-exec. In the gap a client's connect fails (no file) and a second engine exits 3 (the
+  lock is held all along). The ready line is written so that a closed stdout is no failure (the
+  extension closes the pipe after the first ready line).
 - **Threads.** The hub runs on the main thread, because a `CoreSource` is not `Send`; beside it
   the core's event pump, the acceptor, and a reader and a writer per client. Everything a client
   says reaches the hub as one message on one channel; the hub never blocks on a client (its writes
@@ -6716,15 +6747,280 @@ like any crate below the seam) and reads the core only through the facade.
   and oldest first on the wire.
 - **Wire.** LSP framing, JSON-RPC 2.0, `hello` first (the protocol number, else an error). The
   methods: `hello`, `chats.subscribe` / `unsubscribe`, `chat.open` / `close` / `older` / `send` /
-  `markRead`, `client.focus`, `avatar.get` (the bytes sniffed as PNG, JPEG, WebP or GIF, base64;
-  anything else is not found), `engine.stop`. The notifications: `chats.diff`, `accounts.changed`,
-  `chat.diff`, `chat.header`, `notify` (a new message to tell of, to one client: the focused one,
-  else the one focused last; the extension shows it as a VS Code notification) and
+  `markRead` / `markUnread` / `editTarget`, `message.react` / `edit` / `delete`, `client.focus`,
+  `avatar.get` (the bytes sniffed as PNG, JPEG, WebP or GIF, base64; anything else is not found),
+  `login.start` / `accept` / `switchFlow` / `submit` / `cancel`, `engine.stop`. The notifications: `chats.diff`,
+  `accounts.changed`, `chat.diff`, `chat.header`, `login.view`, `chat.notice`, `notify` and
   `engine.closing`. The DTOs' TypeScript declarations are generated (ts-rs,
   `crates/kourier-wire/bindings/kourier-wire.ts`; its test fails when the file is stale,
   `KOURIER_BLESS=1` rewrites it). A message's text reaches the wire as blocks (styled
-  runs and fenced code blocks), read back from the view model's own whitelisted HTML
-  (`html.rs`), so a client renders no HTML. A client that sends a broken frame is dropped.
+  runs and fenced code blocks, read as CommonMark reads fences: three or more backticks or tildes, up to three spaces in, closed by at least as many of the same character with only spaces (U+0020, never a tab, which is written as four spaces and recorded in `tabs`, nor U+00A0) after it up to the end of the line (a `\r` counts as the end), as pulldown-cmark reads it, a one-word info string cut at a comma the language and any other text after the opening run the block's first line, a run any of whose marks carries a style (bold, italic, strike, monospace, a link, a mention, a spoiler) never a fence and a closing run whose first mark carries one never a close (a person styled those marks as text: a bold ``` line is text, since round 6), and a backtick run followed by a monospace span is no fence either; the one-line form (opener, code, closer) holds no other run of the opener's length, and loses one leading space and its trailing white space; the first line keeps its white space (a tab) but the one space after the run, and tabs are restored on every line before an indent is cut; two or more whole lines of monospace, WhatsApp's and Telegram's form of a block, a code block too, whose first line is its language only when it is a common tag alone, `MONO_LANGS`, and the range began at that line (a code-styled break before it makes it code), and a blank line joins two lines of one run only when the line breaks around it are monospace too (two ranges are two blocks); monospace lines inside an open fence are its code; a block or a whole-line monospace run that holds a spoiler on any line is never a code block (it stays text with its spans, fences included); the engine's panic hook prints no message to stderr (engine.log); a text the reader panics on becomes the row's note "This message could not be shown.", never the engine's end), read back from the view model's own whitelisted HTML
+  (`html.rs`), so a client renders no HTML. A link a spoiler covers in part reaches the client as plain spans (`richtext::render` writes no `href` for it, §8.4); `html.rs` draws the links the html holds. A client that sends a broken frame is dropped.
+  X3 added, without a protocol bump (every new field has a serde default):
+  - `MessageRow.actions` is the core's `MessageActions` (reply, react, edit, copy, delete for me,
+    delete for everyone, take back): a client's menu offers exactly these and decides none of it
+    (§3.8).
+  - `chat.send` with `markdown: true` sends the text `kourier_viewmodel::markdown_in::parse` makes
+    of it: CommonMark's inline spans found by `pulldown-cmark` (strikethrough only, no raw HTML),
+    the body built from the SOURCE with only the inline markers cut out (nothing reflowed), `||x||`
+    spoilers (a pass of its own: not next to white space inside, not touching a letter or digit
+    outside, never across a blank line, a line of quote markers only included (each `>` at most
+    three columns after the one before), or into a code block, an escaped `|` is no part of a run),
+    http and https links only, to an address `richtext` draws (`allowed_href`: no user name, no
+    empty host label, no character that hides in an address; another stays as typed; the
+    destination is read from the real source), fenced and indented
+    code blocks as typed with NO range
+    (WhatsApp shows ``` as its own block; a Kourier receiver splits it into a code block with its
+    language), bare `http(s)://` addresses protected from emphasis, escapes and spoilers (they end
+    where GFM's extended autolink ends and get no link range; none starts inside a code span, a link
+    destination or a made link's text, and none runs into the next of these; a trailing backslash
+    leaves the address only as the last of an odd run), a backslash kept before the first escaped
+    mark of a run of three or more backticks or tildes (or before an escaped list item's marker in
+    front of one, `\- ~~~`) that would open a block a receiver keeps as code on a line of the BODY
+    as it will be (its white space at the end cut, and a range there with it; lines split at `\n`,
+    U+2028 and U+2029, after up to three columns or a list item's marker and a gap of one to four
+    columns, a tab four; no mark of the run under a range a receiver draws (a link whose address
+    `richtext` refuses, or one a spoiler takes the address from anywhere in the text, styles
+    nothing); for backticks, no backtick or code in the rest of the line unless it ends in a
+    closing run; no spoiler on the block's lines, up to its closing line (a run with only spaces
+    after it, a `\r` before the end counting as the end) or the end; no opener inside a block the
+    receiver opened: `markdown_in`
+    `fence_run`, `fence_closes` and `receiver_block` mirror `html.rs` `fence_open`, `fence_close`
+    and `text_blocks`), and only when the line then opens no block at all, unless every mark of
+    the run is escaped, and then the marker's backslash goes too (`\- \~\~\~` is `- ~~~`: the
+    writer's form that escapes everything reads back) (`\```py`: the receiver sees no fence; `\```a`b` keeps none, its rest
+    holds a backtick; `**\```**` none, its run is bold; `\```a ||b|| ```` none, the receiver
+    shows that block as text); `html.rs` `composer_and_receiver_agree_on_code_blocks` holds the
+    two to CommonMark's fences over generated input, leaving out by name where a receiver
+    differs on purpose (U+2028 breaks a line, WhatsApp's one-line block and its closing run after
+    text when a typed backtick fence is open before it, no list containers; its tokens hold
+    addresses with and without a scheme), a word edge rule for
+    emphasis, strike and spoilers, looking past the marker characters (`2*3*4`, `a*b*c`, `snake_case`, `a***b***`
+    stay plain: not CommonMark's intraword `*`; a code span follows CommonMark and may sit inside a
+    word). A kind the chat's features do not take, or a chat whose features are not
+    known yet, stays as typed. `CoreSource::send_prepared` is what `send_text` ends in.
+  - `chat.editTarget` (message `null` = our newest editable one) answers the text as Markdown
+    (`markdown_in::to_markdown` for the chat's `Allow`: mentions as `@Name`, code blocks as they are (a block the reader finds is none when a receiver would not draw it with the ranges being written: a fence whose run is under a range a receiver draws or whose line holds code after a backtick run, a fence whose block a spoiler on any of its lines turns into text, a fence whose line opens no block in a receiver's one pass over the body (read as `html.rs` reads it: a line inside a block the receiver opened, or the line that closes one, opens none), a fence a receiver closes on an earlier line than the reader with a range on the lines after that close (a receiver shows them as text), an opener `html.rs` does not read, an indented block in whose indent a monospace range starts or that a range reaches from the quote's or list item's marker before it; its ranges are then said; found by walking a copy with that fence's whole run or the indent's first byte made inert, again while blocks hide others, within 4 MiB read per walk; each set of ranges tried is written with the blocks of its own ranges, the set of none with those of the bare body), a code span of white space alone kept, a range the reader would refuse or the chat does not carry left out, of two crossing or nested links the first; each writing is read back; when none gives every range back, a search keeps the ranges verified to read back together, privacy first: the spoilers first, then the other ranges, each in body order a chunk at a time, halving a chunk that fails and losing a single range that fails; in each of the two, the ranges only the last writing can say (in an indented block) come last, as one and then one by one, and none once a kept range stands on a line that writing makes indented code, so a range is never pushed out by one of a less important kind or by one only the last writing can say; within 1 MiB and 256 bytes per body byte read, at most 16 MiB; a writing gives back every range of its set or is not taken (none can be said in a fence a receiver draws, nor on a line that is indented code once every other mark is escaped; a range in another indented block only by the writing that escapes every mark, since no receiver draws an indented block); the final writing, every punctuation mark escaped and no range, always gives the body back; a link's repeated destinations stop at max(64 KiB, twice the body); NOT_FOUND when nothing can be edited) and
+    `message.edit` saves Markdown (or plain text) over it; both need the chat open for the
+    client (UNKNOWN_CHAT), because the core's edit path works on the open chat. A mention whose
+    `@Name` is still in the edited text, as a word of its own and not cut by a range edge, stays a
+    mention (`with_mentions_of`: a name in the unchanged start or end of the text keeps its own
+    mention, the others are matched in order, against the form the composer was given); one whose
+    name was changed is plain text. A range the Markdown could not say (a spoiler beside a letter,
+    a bold inside a word, a kind the chat does not carry …) is put back where the text it covers is
+    unchanged (`markdown_keep::with_lost_ranges_of`, before the mentions, while the typed text still
+    has the `@Name` labels it is lined up by): the ranges of the shown form that reading the offer's
+    Markdown back does not give (compared as they look), lined up by the common start and end of
+    the offer's body and the typed one; one wholly in either is kept (in the end moved with the
+    change in length), one the changed middle touches is not, and what a typed range of its kind
+    covers is not added again. The answer's `hiddenLost` is true when the offer lost a spoiler:
+    the extension says under the edit bar that hidden text cannot be shown and stays hidden where
+    the text around it is left unchanged. Every `chat.editTarget` makes a new offer of its own with an id
+    (one counter for the whole process, started from the clock at first use, so no other chat's source and no earlier run reuses an id; below 2^53) and answers it as `offer`; the editor sends it back
+    in `message.edit` (`offer`, absent from an older client). With an offer of that message,
+    saving its text unchanged never sends an edit, whatever changed since (a remote edit, the
+    chat's features, a name): the person did not change what this editor was given. Any other
+    save takes the names of that offer for its mentions, whatever the features are now, and reads
+    its Markdown back with the features it was written for to find what it lost. Without
+    an offer (an older client, an offer the cap pushed out, an unknown id, an offer of another
+    message) a save equal to what would be offered now sends nothing, and the names are the
+    ones now. `CoreSource` remembers the last 8 offers in all, each with the names it used; the
+    oldest goes first. Two editors of one message each compare with their own offer. `message.react` and `message.delete` work by message id
+    on the chat's source or the list's; `message.delete` with the row's `takeBack` runs the
+    Qt menu's `CancelMessage`. A refusal known at once (the row's `actions`) answers SEND_REFUSED
+    in the view model's words.
+  - `chat.markUnread` is the set-marked-unread command.
+  - `chat.notice`: an `ActionFailed` that comes later (a network refused an edit, a reaction or a
+    delete) is read from the source that holds the message's chat as the view model's notice and
+    sent, never logged, to the clients that have the chat open, else to the focused one.
+  - `notify` carries `author` and `preview` (the one-line preview of the chat list, cut to 120
+    characters), read from the core off the hub's thread, and blanks fields by the profile's
+    notification-content preference: name and message (title, author, preview), name only (no
+    preview), hidden (none); a chat the user protects elsewhere names no author and no message.
+- **Media (X4a, protocol 2).** The engine addresses an attachment by its id, never by Qt's
+  `image://kourier/` strings (those stay Qt's, §8.6). Rows carry `image`, `album` and `file`
+  blocks (`MediaRef`: the id, a `rev` cache key taken from the view model's own picture URLs, and
+  which of `thumb`, `full` and `blurhash` exist by the view model's rule; `state` is
+  `MediaState::as_str()` and `note`/`shortNote` its translated words). `media.thumb` resolves
+  through `kourier_app::picture::resolve_request` (`Want::Edge`, only JPEG, PNG, GIF, WebP, BMP
+  are decodable; the core's thumbnail blob answers when the file's preview fails) and
+  `kourier_media::preview` (fixed-format decode under the bomb limits, edge at most 2048, JPEG or
+  PNG without metadata, an animated GIF or WebP kept within budgets; the MIME type comes from the
+  bytes). It runs on two decode threads with a queue of 256 (`BUSY` beyond it), a 10 s answer
+  timeout, work for a client that left skipped and a panic caught per job. `media.facts` is the
+  view model's `ask_save` name, `chat.media` the core's gallery page. The actions (part 2b):
+  `media.open` is ONE hub-wide `kourier_app::open_media::MediaRequests` (`opens.rs`) because the
+  core answers an open with the attachment alone, in order, and counts opens per attachment (the
+  plaintext copy goes with the last `CloseMedia`). The hub takes `MediaOpened`, `AttachmentSaved`
+  and the failed `OpenMedia`/`SaveAttachment` in `on_event` BEFORE the broadcast to the sources
+  (each source would buffer a copy in `media_answers` that only `take_media` drains). The copy's
+  place (real path inside `App::media_dir()`) and MIME type (`sniff_mime` of its first bytes) are
+  checked on a decode-pool thread; a failed check, a timeout, a lagged channel, a client that
+  leaves and the engine stopping each end in exactly one `CloseMedia` per answered open.
+  `media.save` goes to the core's `SaveAttachment` (a name is one path component, a folder
+  absolute; `EXISTS`, `SAVE_FAILED` codes), `media.download` and `message.cancel` are fire and
+  answer `{}` (progress and state reach clients as `chat.diff`, a refusal as `chat.notice`);
+  `hello` lists `mediaDir`.
+  Limits of the media methods (X4a, review 2): a preview decodes at most 48 Mpx (16 Mpx with
+  alpha: the resize makes a 16 B/pixel float intermediate) and a file over 64 MiB is never
+  decrypted for one (the core's thumbnail answers); an animation is looked for only in a file
+  of at most 4 MiB, without decoding, and is kept WITHOUT its metadata (WebP: `strip_animated`;
+  GIF: comment, plain-text and unknown application extensions go, `NETSCAPE2.0` stays). A
+  client's writer queue holds at most 64 MiB (`MAX_QUEUED_BYTES`): a client that does not read
+  has its socket shut down (`ClientTx::closing`; its writer may be blocked in a write) and is let
+  go like one that left. `media.open` waits 120 s, `media.save` 600 s, `media.thumb` 10 s; a
+  `media.save` that timed out keeps its place in the save queue until its answer comes (the core
+  answers in order, so a retry never takes an older save's answer), at most an hour
+  (`SAVE_KEEP`); a lagged channel fails the waiting `media.save` calls and keeps their places for
+  600 s more at most (their answers may be lost). `media.open` is refused outside a fixture run when the media
+  directory is not on tmpfs or ramfs, and `media.save` refuses a folder that is, or lies inside,
+  the profile's data, config, state, cache or runtime directory. Plaintext of a preview (the
+  bytes read, the decoded pixels, the base64 answer) is ordinary memory, not `Zeroizing`: that
+  is the tmpfs rule (plaintext may live in RAM), accepted. `stated_media` on `image` and `file`
+  items is the type the SENDER stated; a client skips the "ask first" question only when
+  `OpenResult.mime`, sniffed from the copy, is a picture, sound or video type too. The Qt reader
+  shares `resolve_request`: a file whose first bytes are no picture of a known format, with a
+  thumbnail blob, shows that thumbnail (main showed the stand-in): decided, tested.
+- **Linking (X2, X4d).** The list's source (slot 0) runs ONE link at a time, for one client
+  (the linker); its pages go to that client alone as `login.view` (the end as `null`), and the
+  client that leaves or says `login.cancel` ends it. `hello.networks` offers Signal, the fake one
+  in a fixture and WhatsApp, on or off; Telegram and Threema never (`hub.rs` `NOT_LINKED_HERE`:
+  their link pages, Telegram's two-step password and e-mail and Threema's emoji, are not built in
+  the extension's link tab, and agents never contact Threema; a `login.start` or `login.accept`
+  on one is refused like a network not in the build). A row (`LinkNetwork`) carries `on`,
+  `experimental`, `asksFirst` and `description` as the PREFERENCE has them (`networks-on` of the
+  profile, read at each `hello`; the Qt rule of `.claude/rules/networks.md`): an experimental
+  network counts as on only while the preference names it, and then shows its description, else
+  "Off · experimental". `login.start` on a network that asks first answers a page of the kind
+  `risk` (step `risk`: `title`, `paragraphs`, `confirm` (the tick), `accept`, `cancel`,
+  `acceptHint`, `restartNote`, the view model's `NetworkChoice::risk_view`) and starts nothing;
+  the client shows it and, once ticked, calls `login.accept { network }`. That is refused
+  (`UNAVAILABLE`) unless this client's LAST `login.start` answered that network's warning (every later
+  `login.start`, even of another network, and `login.cancel` withdraw it; one accept per warning;
+  a reconnect starts with none), while the engine is already stopping, and for a restart in a
+  non-fixture run that checks the linked number (`KOURIER_DEV_EXPECT_NUMBER_TAIL`: the tail is a
+  secret the new process never gets, so a restart would drop the check); `LOGIN_BUSY` while
+  another client links. "Try Again" after a failed step is the same `login.start`: on a network
+  that asks first it shows the warning again, the failed link stays with this client.
+  ON: `{ restarting: false, view }`, the link's first page (WhatsApp: its QR code). OFF ("Turn On
+  and Restart"): the engine turns the network on in THIS profile's preferences
+  (`set_network_on`, saved by `App::shutdown`'s `keep_prefs`), answers `{ restarting: true }`,
+  stops with `restart` and replaces itself (Process above), UNLESS work still runs that a restart
+  would cut off, the Qt window's `MainWindow.restartAsking` condition (`quit_question()` of the
+  list's source: a history the phone still pushes, a history transfer, the update after a link):
+  then NOTHING is written, the answer is `{ restarting: false, busy: { title, question, restart,
+  cancel } }` (the view model's words, translated: `transfer::restart_question`, "Restart
+  Kourier?" over the quit question's text) and the client puts it to the person; "Restart" sends
+  `login.accept { network, force: true }`, "Cancel" nothing. A fixture shows the case with
+  `--fixture-busy` (a history transfer left in the middle). A fixture that already has
+  `--fixture-whatsapp-on` never restarts for WhatsApp again (it would loop). It writes no `pending-link`: the
+  client that accepted remembers the link, reattaches (connect only, for a bound time) and asks
+  `login.start` and `login.accept` again; the warning then says "Continue". `login.switchFlow
+  { flow }` (the linker only) takes the page's other way (`otherFlow`, `otherFlowLabel` on a page:
+  WhatsApp's `pair-code`, the phone number and then the code the phone types). A FIXTURE cannot
+  keep its temporary profile across the exec: its restart adds `--fixture-whatsapp-on` (refused
+  without `--fixture`, documented in `--help`), the same seeded fixture with the fake that plays
+  WhatsApp registered and ON and no WhatsApp account; its link (three rotating QR codes, the last
+  scanned; or the pair code `ABCD1234`) ends in the account "Demo Phone" whose pinned chat holds
+  avatars, a picture, an album of three, a file and a voice note (`fixture_accounts::whatsapp_link`;
+  `--fixture-media` is unchanged). Tests: `tests/engine.rs`
+  `accepting_whatsapps_warning_restarts_the_engine_on_its_socket_and_links_whatsapp`, the hub's
+  `the_offered_networks_and_their_rows_follow_the_preference`, `socket.rs`
+  `a_restart_takes_the_lock_over`. A client must know: `hello` after a reattach can take as long as a
+  start (the listener is bound before the app starts; a connect succeeds before the engine
+  serves), and `hello.networks` now lists networks that are off and pages of the kind `risk`: an
+  engine of this protocol must not be paired with an extension older than X4d. `media.facts`
+  also answers the attachment's plaintext `size` (`number | null`) so a client can refuse a file
+  over its cap before the copy. In-flight calls (`media.facts`, `media.open`, `media.save`,
+  media pages) are answered `UNAVAILABLE` ("the engine is closing") before `engine.closing`.
+- **The file strip (X4c1).** `strip.add`, `strip.paste` (chunked: see below),
+  `strip.remove`, `strip.asFile`, `strip.context`, `strip.answerFolders`, `strip.answerLocation`,
+  `strip.send`, `strip.clear`, `strip.get`, `strip.thumb` and the notification
+  `strip.changed` (`StripState`: rows, summary, counts, hint, preparing, both questions with Qt's
+  keys and words, notice, error; to the owning client only, coalesced in `flush`). The hub keeps one
+  `ComposerFiles` per (client, chat) (`hub/strip.rs`), origins `k << 24` from a free list of 1..=255
+  (no free one: `BUSY`); a row's wire id is the low 32 bits of the entry id (the high bits hold the
+  origin, beyond a JSON number). Each slot source gets `set_request_origin(generation << 40)` from
+  a counter that never repeats, and refusals and finished sends reach only the strip that sent the
+  request (`requests` map). One plan per source: a plan answer goes to every strip of that chat
+  and each strip that was not answered asks again. The caption is Markdown
+  (`send_files_markdown`, `PlanRequest.markdown`). Paths (`strip.add` and again at `strip.send`):
+  absolute, no NUL, no `..`; refused with `INVALID_PARAMS` when the path or its canonical form lies
+  inside this profile's dirs, the engine's media dir or ANY Kourier profile (every directory
+  directly under the XDG data, config, state, cache and runtime dirs whose name starts with
+  `kourier`, and `KOURIER_HOME`), and a folder is refused when one of those lies inside it; files
+  Kourier made itself (pasted, archives) are exempt at send.
+  Paste: `strip.paste {chat, name?, data, upload?, last}` carries at most 4 MiB raw per call
+  (`INVALID_PARAMS` above, an empty paste too); the first call without `upload` opens a 0600 spool
+  file in `PastedFiles` (the media dir's `paste/`, the runtime tmpfs) under the plain file name of
+  `name` (else `Pasted image.png`) and answers `{upload}`; later calls append (an upload of another
+  strip or a spent token is `NOT_FOUND`); `last: true` closes it and the row is added (`{id}`, the
+  same low-32-bit id as `strip.changed`, whose look sniffs the picture). The engine holds at most
+  512 MiB of pasted bytes (open uploads plus pasted files not released yet; past it `BUSY` "too many
+  pasted files" and the upload is dropped) and deletes an upload not continued within 60 s (§13
+  phase H). `strip.thumb {chat, id}` answers `{mime, data, width, height}` (256 px edge) for a row
+  of that strip that says `picture`, on the decode pool within the preview caps; the path is
+  checked again and the file is read without following a link. A client that leaves loses its open
+  uploads, its pasted files that were not sent, its folder jobs and its origins; `chat.close` parks
+  the strip (the machine stays), and the next `chat.open` of that chat sends `strip.changed` again
+  when the strip has files and replans. `login.accept`'s busy question is the view model's
+  `restart_question()` (any slot's work, files preparing or uploading included).
+  Fix round: the path checks never run on the hub's thread (a dead network mount would stop every
+  window): a request that names paths (`strip.add`, a send, the answer of the location question)
+  is checked on the blocking pool first and the client's later calls wait behind it, in order
+  (`Conn.gate`); the folder jobs check their root again, on their own thread, right before the
+  walk and walk its canonical path (a link swapped in after `strip.add` is refused; the instant
+  between that check and the open is not closed). A chat's slot lives on without a tab while its
+  source has `SendFiles` requests unanswered, and the pasted files of a strip that went away are
+  kept by the hub (`orphans`) until the core's answer. A strip that is empty, told and waits for
+  nothing gives its origin back at once (the next origin is the next one round the ring). The
+  list's source drops a message from its uploading set when a read after `MessagesChanged` says
+  it is no longer in the outbox (a stopped or failed upload has no final report).
+  Nit round: an empty paste chunk opens nothing (it only ends an open upload) and a client holds
+  at most 8 uploads open (the 9th gets `BUSY` "too many open uploads"); an archive that finishes
+  after its client left is released; the network's file rules follow the chat's detail to every
+  strip of the chat; a path that cannot be resolved (any error but "not there") or lies under
+  `/proc`, `/sys` or `/dev` is refused, as is a path that exists but does not resolve (a dangling
+  link, a link to the magic link of a pipe, a socket, a memfd or an unlinked file; only a path
+  that does not exist at all passes, `look` fails on it later), a relative `KOURIER_HOME` is made absolute as `Paths` does
+  and this profile's own directories are roots in every layout; `strip.thumb` resolves the path
+  once, checks that, and opens it from `/` without following a link at any component; the
+  `chat.notice` of a refused file send goes only to the client whose request it was (a refusal
+  that reaches the hub without a request of a strip stays chat-wide; when the sender has left, the
+  words go to nobody); a send that gives its files back (whole or partial, as Qt's) gives its
+  quote back as `StripState.replyTo` (additive, PROTOCOL stays 2) when the strip has no quote
+  (a quote the client chose meanwhile stays, as in Qt): the client opens the quote when it gets
+  `replyTo` and has none, then tells the engine its quote with `strip.context`; the engine stops
+  telling it at the client's next `strip.context` with a quote, `strip.send` or `strip.clear`,
+  and at a `strip.context` without one once a state carrying `replyTo` went out (one handled
+  before that, in the same hub batch as the refusal, keeps it), so a dismissed quote is not given
+  back, and it asks for the plan again, as the quote is part of it; `check_path` also refuses a
+  path whose file (as the kernel follows the links) is not the file of its canonical form (a
+  `/proc` magic link next to a decoy of its text); `chat.close` aborts the open pasted-file uploads of
+  that client and chat, so the cap of 8 counts only open chats.
+  Known limits:
+  - `StripState.preparing` is the chat's count (every client's sends in that chat), not the
+    client's.
+  - A parked strip (`chat.close`) keeps its pasted bytes counted for its client's life.
+  - A send whose outcome is never told (a lagged answer) keeps its pasted bytes counted until the
+    engine exits, and its `requests` entry stays (the fix round removes an entry at the request's
+    end or final refusal, not when the answer never comes).
+  - Origins go round-robin: a number comes back only after the other 254; an answer still pending
+    across a whole cycle is the only way two machines' serials meet.
+  - The send check is not on what the core opens: the core's `import::open` opens later than the
+    check, and the resend after a partial refusal is not checked again; a folder archive's root
+    is not pinned by a descriptor; the import's stat-then-open has no `O_NONBLOCK` (as in Qt).
+  - The send precheck covers every non-pasted strip file: one bad held file refuses the whole
+    send.
+- **The remembered choice (X4c3).** `prefs.get` (`Empty` -> `PrefsState { locationFiles: PrefChoice }`,
+  `PrefChoice { title, value, choices: [{ id, label, detail }] }`) and `prefs.set`
+  (`PrefsSetParams { locationFiles?: string | null }` -> `PrefsState`): the profile's `location_files`
+  pref ("Files with location data"), ids `ask` | `always` | `never`, the same three words
+  `strip.answerLocation`'s `remember` takes (one parse, `LocationPref::from_word`). The words come from
+  the view model (`location_setting`), the Qt settings page's own. An unknown word is `INVALID_PARAMS`
+  and changes nothing; an absent field leaves the pref; a write only when the value differs. A change
+  publishes every strip again (rows, reasons and the sendable count are cached per strip and were
+  computed under the old value), so `strip.changed` follows; PROTOCOL stays 2, no new error code.
 - **Clock and calendar.** A fixture run takes the core's fixture clock and a UTC calendar; a
   normal run the system clock and the local zone (`localtime_r`).
 
@@ -7940,7 +8236,7 @@ compact list, S13 core side, id fixes; 2026-10-06):
   about 107 min for 100 MiB. Downloads decrypt and write in `spawn_blocking` behind a 16-chunk
   channel, uploads read and encrypt there behind 8 chunks of 64 KiB; avatars are still written on
   the account thread.
-- §8.6/§9.4 image provider (`cpp/imageprovider.{h,cpp}`, `kourier-qt/src/media.rs`): Rust is called
+- §8.6/§9.4 image provider (`cpp/imageprovider.{h,cpp}`, `kourier-qt/src/media.rs` frames, `kourier_app::picture` decides): Rust is called
   through a function pointer (like the Qt message handler; no `extern "Rust"` block). Payload:
   `[format, flags, codec]` + file, or `[2, flags, w u32 LE, h u32 LE]` + RGBA pixels; flag 1 =
   round. Fallbacks: an attachment that does not decrypt, is not downloaded or is no known picture
@@ -7955,7 +8251,7 @@ compact list, S13 core side, id fixes; 2026-10-06):
   empty unless the copy is GIF or WebP by content.
 - §8.6 media blocks: `viewmodel::media::is_clip` shows Signal's GIFs (MP4 clips with the GIF flag)
   as video blocks (placeholder, play badge, label "GIF"); only `image/gif` files and WebP stickers
-  animate in place. `MediaRequests` (`kourier-qt/src/app.rs`): views open copies with a token
+  animate in place. `MediaRequests` (`kourier_app::open_media`, used by Qt): views open copies with a token
   (`App.openMedia`/`releaseMedia`); `MediaOpened{attachment}` answers the oldest request for that
   attachment (earlier ones are reported failed), a failed `OpenMedia` the oldest request, a lagged
   event channel fails all waiting requests; every answered open gets one `CloseMedia`. This relies
@@ -8782,6 +9078,7 @@ revision history, the desktop side of S15; 2026-10-07):
 | Pacing added in phase I: 64 messages per enqueue transaction (`outbox::ENQUEUE_CHUNK`), import fsync batch 1024 (`import::SYNC_BATCH`), 16 derive results per commit (`derive::GROUP`), import progress every 100 ms, download progress every 250 ms, notification rest 250 ms per conversation with the first message shown at once (`policy::COALESCE`, `Pace`), hint-bus reconnect 500 ms doubling to 60 s (`hints::RECONNECT_FIRST`, `RECONNECT_MAX`), a trim 5 s after the first frame (`STARTUP_TRIM_AFTER`), the 50 ms poll for the released window, the fake's 4 parallel downloads | core, `kourier-signal`, `kourier-app`, `kourier-desktop`, `kourier-qt`, `kourier-fake` | none refuses a user request | Added |
 | The composer asks for the exact count of a caption's messages only above 500 characters (phase I) | `kourier-qt` `Composer.qml` `captionWorthTelling` | Kourier's own pre-filter; right while `max_text_bytes` is at least 2000 (Signal and the fake: 64 KiB) | Added: a smaller limit would undercount the summary line, not the send |
 | A second question before more than 1,000 files of a folder join the composer's list (phase J) | viewmodel `files::LARGE_ADD` | nobody: Kourier's own guard against a slip (a project folder whose every file would become a message) | Added as a question, not a limit: after the second yes every file is added |
+| Pasted bytes held at once: 512 MiB per engine (open `strip.paste` uploads and pasted files the core has not stored yet); one call carries at most 4 MiB raw; an upload not continued within 60 s is deleted (X4c1) | the engine: `kourier_app::media::PastedFiles` (`PASTE_BUDGET`, `UPLOAD_IDLE`, answered `BUSY` "too many pasted files"), `kourier-engine` `hub/strip.rs` (`PASTE_CHUNK`, `INVALID_PARAMS`) | resource bound: the bytes are in the runtime tmpfs, which is RAM | Added: a paste of any size works in chunks; only what is held at once is bounded |
 | A folder is offered as one .zip only when the chat takes plain files and the folder's files add up to at most the chat's limit for one (phase J) | viewmodel `FileStrip::folder_question`, `ArchiveRule` (from `features.files[File].max_size`, `UiSource::archive_rule`) | network: the chat's file size limit (the "File size" row). The sum of the files is the estimate of the archive's size and is checked before anything is packed (user decision, 2026-10-07) | Adapted: "Add the Files Inside" is always offered. `AccountCaps::max_attachment_bytes` is not part of the pre-check (the viewmodel cannot see it; on Signal both limits come from the same remote value). An archive of data that does not compress can come out slightly over the limit and is then refused after packing; a folder that would compress to below the limit is not offered as an archive |
 | Left out of a folder: names that start with a dot, symbolic links, sockets, pipes and devices (phase J) | `kourier_app::folders` (the walk, `Skipped`) | privacy and security (user decision, 2026-10-07, for hidden names and links): what the file manager hides was not seen when the folder was picked, and a link can lead outside the folder | Added: counted and named in the question. Each such file can still be picked by itself |
 | The file name of a folder's archive is cut at 200 bytes (phase J) | `kourier_app::folders::NAME_MAX`, `archive_name` | file system (255 bytes per name; room is left for a number and `.zip`) | Added as a cut, not a refusal |
@@ -8824,7 +9121,7 @@ revision history, the desktop side of S15; 2026-10-07):
   | The look: an XMP value is searched for its end in 64 bytes (LOC P2) | `kourier-media` `xmp::VALUE_MAX` | Kourier's own: the search over a packet stays linear (a hostile packet that repeats a name cost 140 s for 2 MiB, outside the clock); a coordinate is a few bytes | Added: a longer value is no value |
   | Look cache: 4,096 files | core `attachments/looks.rs` `CAPACITY` | Kourier's own bound on memory | Added: a look is taken again after eviction, nothing is refused |
   | A file the look cannot judge (`Unreadable`) leaves unasked (LOC BQ6, P4) | core `attachments/looks.rs` `look_noted` | his decision 2026-10-26: the user cannot be told what is not known | Added: not refused; ONE info log line per such look (reason `time` or `bound`, the format; no path, name or value) |
-  | A located file leaves only if the composer said the user agreed (LOC) | core `send_files`, `import_one` (`FileRefusal::Location`); UI `ComposerRust::files_send` | Kourier's own (privacy; his decision 2026-10-26): no client asks | Added: the core refuses by position and the viewmodel sends the rest; a network that cleans location (`cleaned_pictures`) asks nothing for its pictures |
+  | A located file leaves only if the composer said the user agreed (LOC) | core `send_files`, `import_one` (`FileRefusal::Location`); UI `ComposerFiles::send` | Kourier's own (privacy; his decision 2026-10-26): no client asks | Added: the core refuses by position and the viewmodel sends the rest; a network that cleans location (`cleaned_pictures`) asks nothing for its pictures |
   | WhatsApp: a picture, video or audio message carries at most 16,000,000 bytes of plaintext; a larger file goes as a document (W5b) | `kourier-whatsapp` `send::route::MEDIA_LIMIT` | server/receivers: WhatsApp Web's "16 MB" media default, MB or MiB unknown, the smaller reading taken [U2 until R3] | Adapted: never refused, sent as a document |
   | WhatsApp: a file of any kind at most 2,000,000,000 bytes (W5b) | `send::route::FILE_LIMIT`, `features.files[*].max_size` | server: WhatsApp's 2 GiB document limit, with room [U2] | Kept as the stated limit; a broken large upload restarts from zero (no derived media key) |
   | WhatsApp: a still picture is cleaned (`kourier_media::clean_still`) only up to 64 MiB, the bound of its `cleaned_pictures`; a larger one goes as a document, streamed untouched, and the core asks before a located one leaves (W5b, G7b) | `send::route::PICTURE_LIMIT` (the core's `MAX_PICTURE_BYTES`), `send::upload::stated_cleaning` | memory bound | Adapted: sent as a document |
@@ -9543,7 +9840,7 @@ core, Signal and UI; 2026-10-07):
   context switches over all 9 threads = 0.42 per second; the account actor thread 0.12, the
   network and core runtime workers 0.28. It is a test process, not the app.
 - §8.3, §8.4 composer (UI): the waiting files are kept per chat for the session
-  (`ComposerRust.parked`, `switch_to`, `strip_of`); a picture pasted from the clipboard is bound
+  (`ComposerFiles.parked`, `switch_to`, `strip_of` in `files/composer.rs`, X4c0: the Qt composer holds one machine); a picture pasted from the clipboard is bound
   to the conversation that was open at the paste (it is encoded off the Qt thread), and the files
   of a refused send return to their own chat's list. Each chat's strip has its own range of entry
   ids and plan serials (`n << 32`), so a late answer never fits another chat's file. "Preparing"
@@ -9960,7 +10257,7 @@ its measurement; leftovers of phase I's open list in core, Signal and UI; 2026-1
     `summarize(root, cancel, tick)` counts for the question, `list(root, cancel)` names the
     files for "Add the Files Inside", `pack(root, top, dest, cancel, progress)` writes the
     archive. All three block and run on the blocking pool (the composer controller's
-    `spawn_folder_job` and `start_packing`); results are queued back to the Qt thread. One
+    `kourier_app::attach::FolderJobs`, run for the machine's `FilesWork`); results are queued back to the Qt thread. One
     worker packs all the folders of an answer one after the other, because they read the same
     disk.
     Removing the row cancels its work; the app closing cancels counting and packing (the

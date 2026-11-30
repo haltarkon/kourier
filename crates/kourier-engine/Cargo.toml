@@ -10,16 +10,40 @@ publish.workspace = true
 # wire (`kourier-wire`) on a private Unix socket, for the VS Code extension (`kourier-vscode`).
 # No toolkit: its "toolkit" is the wire.
 
+[features]
+# The same five switches as `crates/kourier/Cargo.toml`, each forwarded to `kourier-app`, so that
+# `cargo xtask dist-engine` builds the engine of the VSIX without the test network (`--fixture`
+# is refused there) and without Telegram.
+default = ["signal", "fake", "whatsapp", "telegram", "threema"]
+# The Signal backend.
+signal = ["kourier-app/signal"]
+# The WhatsApp backend (registered while `networks-on` names it).
+whatsapp = ["kourier-app/whatsapp"]
+# The Telegram backend (a debug build only; `cargo xtask dist-engine` leaves it out).
+telegram = ["kourier-app/telegram"]
+# The Threema backend.
+threema = ["kourier-app/threema"]
+# The scripted test network: `--fixture` and the options that go with it. Needed by the
+# integration tests (`tests/engine.rs`).
+fake = ["kourier-app/fake"]
+
 [[bin]]
 name = "kourier-engine"
 path = "src/main.rs"
 
+# The tests start the engine on fixture data: a build without the test network has none.
+[[test]]
+name = "engine"
+required-features = ["fake"]
+
 [dependencies]
-# All five networks, as kourier-qt builds the app (the same features: no second variant of the
-# app's dependency tree).
-kourier-app.workspace = true
+# The networks are the features above, as `crates/kourier/Cargo.toml` states them (the same
+# variant of the app's dependency tree in every build that names the same ones).
+kourier-app = { path = "../kourier-app", default-features = false }
 kourier-viewmodel.workspace = true
 kourier-model.workspace = true
+# The preview a picture is shown as (decode limits, edge, JPEG or PNG): `media.thumb`.
+kourier-media.workspace = true
 kourier-wire.workspace = true
 # Only the broadcast receiver's error type (the app's event channel).
 tokio.workspace = true

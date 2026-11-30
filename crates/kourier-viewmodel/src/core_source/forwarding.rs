@@ -300,8 +300,7 @@ impl CoreSource {
         comment: Option<Text>,
         staged_for: Option<ConversationId>,
     ) -> Option<u64> {
-        self.next_request += 1;
-        let request = self.next_request;
+        let request = self.new_request().0;
         self.forward_plan_query(
             Asked::Job(request),
             source,

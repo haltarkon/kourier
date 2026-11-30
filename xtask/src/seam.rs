@@ -83,13 +83,17 @@ pub const R3_LISTED: [(&str, &str); 6] = [
     (
         "crates/kourier-qt/src/shared.rs",
         "the row source and the pending model refreshes, as plain Rust over `UiSource` and \
-         `Changes`; moves below the seam with the composer's session state",
+         `Changes`; the composer's file state moved below the seam in X4c0 \
+         (`files::composer`), this stays until a second front-end needs it",
     ),
     (
         "crates/kourier-qt/src/media.rs",
-        "the picture policy of §8.6 (`Codec::sniff`, the media store and request parser) and \
-         the decrypting read behind the image provider; the Qt-free part moves below the seam \
-         when a second front-end starts, a front-end must keep the rule either way",
+        "what is left of the picture reader after X4a moved the Qt-free part to \
+         `kourier_app::picture` (`Codec::sniff`, `MediaStore`, `Request`, `resolve`) and \
+         `kourier_app::open_media` (`MediaRequests`): the byte framing of the C++ image provider \
+         (`into_payload`), its global store and the copy bookkeeping for `AnimatedImage`; plain \
+         Rust that only a Qt provider needs, and it keeps the rule of §8.6 by taking its codec \
+         from `Codec::sniff` alone",
     ),
     (
         "crates/kourier-qt/src/dev/protocol.rs",

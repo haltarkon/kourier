@@ -112,7 +112,7 @@ pub fn page_text(text: Option<&str>, links: bool) -> PageText {
             hrefs.push(href);
         }
     }
-    let mut rich = richtext::render_with(&Text::plain(shown), &NameMap::new(), urls);
+    let mut rich = richtext::render_with(&Text::plain(shown), &NameMap::new(), urls, None);
     let mut plain = shown.to_owned();
     if cut.is_some() {
         plain.push('…');

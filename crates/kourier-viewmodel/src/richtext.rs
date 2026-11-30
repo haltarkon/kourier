@@ -67,6 +67,10 @@ pub struct RichText {
     /// Per entry of [`Self::mentions`]: the mention lies under a spoiler (it does not open while
     /// the spoiler hides it).
     pub mention_spoilers: Vec<bool>,
+    /// Where each tab of the text stands in [`Self::plain`] (UTF-16 offsets, ascending; the
+    /// first of the four spaces it is shown as). The html and the plain text do not change with
+    /// them; a front-end that keeps tabs in code reads them here.
+    pub tabs: Vec<u32>,
     /// The marker backgrounds of the RegExp filters (R3), in positions of [`Self::plain`] (the
     /// shown part). Set by the timeline's row builder, never by the renderer; empty for a text no
     /// highlight filter matches. The html does not change with them.
@@ -388,7 +392,9 @@ fn url_tail_end(text: &str, from: usize) -> usize {
     end
 }
 
-/// Length of `url` without trailing punctuation, unbalanced closing brackets and joiners. (A
+/// Length of `url` without trailing punctuation, backticks (RFC 3986 has no raw backtick, and a
+/// closing code fence may end a line that ends in an address), unbalanced closing brackets and
+/// joiners. A backtick inside an address stays. (A
 /// joiner is kept inside a URL only between two characters of the URL, [`hides_in_link`]; one that
 /// the scan took because a character stood after it, which then ended the URL or was trimmed, is
 /// at the end now and goes too, so that every URL found is one `allowed_href` takes. One straight
@@ -415,7 +421,7 @@ fn trim_url_end(url: &str) -> usize {
             return end;
         };
         let strip = match c {
-            '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '*' | '»' | '”' | '’' => true,
+            '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '*' | '`' | '»' | '”' | '’' => true,
             c if is_joiner(c) => !url[..end - c.len_utf8()]
                 .chars()
                 .next_back()
@@ -800,6 +806,9 @@ pub(crate) struct Segment<'a> {
     pub(crate) mention: Option<&'a RangeKind>,
     /// A mention outside any link is a link of its own: its entry in [`Runs::mentions`].
     pub(crate) mention_link: Option<usize>,
+    /// The mention's entry in [`Runs::mentions`] whether or not a link covers it: its own link when
+    /// the spoil rule takes that link away ([`render_with`]).
+    pub(crate) mention_entry: Option<usize>,
 }
 
 /// What a text holds before it is cut into runs: the valid ranges, the links it holds by itself, the
@@ -875,6 +884,58 @@ impl<'t> Runs<'t> {
         }
     }
 
+    /// The addresses of the links any part of which lies under a spoiler: every valid link range
+    /// and every link the text holds by itself that overlaps a spoiler range by at least one
+    /// byte, not only the link a run happens to carry. One sort of the spoilers, then a binary
+    /// search per link.
+    pub(crate) fn spoiled_hrefs(&self) -> Vec<String> {
+        let mut spoilers: Vec<(usize, usize)> = self
+            .ranges
+            .iter()
+            .filter(|(s, e, k)| s < e && matches!(k, RangeKind::Spoiler))
+            .map(|(s, e, _)| (*s, *e))
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        if spoilers.is_empty() {
+            return out;
+        }
+        spoilers.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spoilers.len());
+        for (s, e) in spoilers {
+            match merged.last_mut() {
+                Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                _ => merged.push((s, e)),
+            }
+        }
+        let touches = |s: usize, e: usize| {
+            let i = merged.partition_point(|m| m.1 <= s);
+            merged.get(i).is_some_and(|m| m.0 < e)
+        };
+        let mut add = |href: &str| {
+            if !out.iter().any(|l| l == href) {
+                out.push(href.to_owned());
+            }
+        };
+        for (s, e, kind) in &self.ranges {
+            if let RangeKind::Link(url) = kind
+                && s < e
+                && touches(*s, *e)
+                && let Some(href) = allowed_href(url.trim())
+            {
+                add(href);
+            }
+        }
+        for (s, e, url) in &self.autolinks {
+            if s < e
+                && touches(*s, *e)
+                && let Some(href) = allowed_href(url)
+            {
+                add(href);
+            }
+        }
+        out
+    }
+
     /// Hands every run of the text to `visit`, in order.
     pub(crate) fn walk<'a>(&'a self, visit: &mut impl FnMut(&Segment<'a>)) {
         for w in self.cuts.windows(2) {
@@ -920,6 +981,7 @@ impl<'t> Runs<'t> {
                 Some((ri, _)) if link.is_none() => self.mention_of_range[ri],
                 _ => None,
             };
+            let mention_entry = mention.and_then(|(ri, _)| self.mention_of_range[ri]);
             visit(&Segment {
                 start: a,
                 end: b,
@@ -928,6 +990,7 @@ impl<'t> Runs<'t> {
                 link_found,
                 mention: mention.map(|(_, kind)| kind),
                 mention_link,
+                mention_entry,
             });
         }
     }
@@ -1060,6 +1123,8 @@ struct Emitter {
     pos16: u32,
     last_ws: bool,
     spoilers: Vec<Span16>,
+    /// Where the tabs stand ([`RichText::tabs`]).
+    tabs: Vec<u32>,
     /// The bidi controls open at this point of the text: where each stands in [`Self::html`].
     open_bidi: OpenBidi,
 }
@@ -1085,6 +1150,7 @@ impl Emitter {
                 self.last_ws = true;
             }
             '\t' => {
+                self.tabs.push(self.pos16);
                 for _ in 0..4 {
                     self.html.push_str("&nbsp;");
                     self.plain.push(' ');
@@ -1139,12 +1205,25 @@ impl Emitter {
 
 /// Renders `text` (ranges are validated here again; invalid ones are ignored).
 pub fn render(text: &Text, names: &dyn Names) -> RichText {
-    render_with(text, names, find_urls(&text.body))
+    render_with(text, names, find_urls(&text.body), None)
+}
+
+/// The addresses of the links of `text` any part of which lies under a spoiler, by `urls` (the
+/// links the whole text holds by itself, [`find_urls`]).
+pub(crate) fn spoiled_hrefs(text: &Text, urls: Vec<(usize, usize)>) -> Vec<String> {
+    Runs::new(text, urls).spoiled_hrefs()
 }
 
 /// [`render`] with the links the text holds by itself given as `urls` ([`find_urls`]): a part of a
-/// long text links what the whole text links ([`crate::readmore`]).
-pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usize)>) -> RichText {
+/// long text links what the whole text links ([`crate::readmore`]). `spoiled` are the addresses
+/// of the links a spoiler covers in part ([`spoiled_hrefs`]) computed on the whole text; `None`
+/// takes them from `text` itself.
+pub(crate) fn render_with(
+    text: &Text,
+    names: &dyn Names,
+    urls: Vec<(usize, usize)>,
+    spoiled: Option<Vec<String>>,
+) -> RichText {
     let body = text.body.as_str();
     let end = body.trim_end().len();
     let runs = Runs::new(text, urls);
@@ -1156,27 +1235,32 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         pos16: 0,
         last_ws: true,
         spoilers: Vec::new(),
+        tabs: Vec::new(),
         open_bidi: OpenBidi::default(),
     };
     let mut open: Vec<Tag<'_>> = Vec::new();
     let mut links: Vec<String> = Vec::new();
-    let mut spoiled: Vec<String> = Vec::new();
+    // A link any part of which lies under a spoiler is no link on any part of it: not listed, and
+    // no `<a href>` around its visible parts, whose address would spell the hidden text.
+    let spoiled = spoiled.unwrap_or_else(|| runs.spoiled_hrefs());
     runs.walk(&mut |seg| {
-        if let Some(href) = seg.link {
-            let list = if seg.style.spoiler {
-                &mut spoiled
-            } else {
-                &mut links
-            };
-            if !list.iter().any(|l| l == href) {
-                list.push(href.to_owned());
-            }
+        let link = seg.link.filter(|h| !spoiled.iter().any(|l| l == h));
+        if let Some(href) = link
+            && !links.iter().any(|l| l == href)
+        {
+            links.push(href.to_owned());
         }
 
+        // A mention inside a link the spoil rule removed is outside any drawn link: a link of its own.
+        let mention_link = seg.mention_link.or_else(|| {
+            (seg.link.is_some() && link.is_none())
+                .then_some(seg.mention_entry)
+                .flatten()
+        });
         let mut want: Vec<Tag<'_>> = Vec::with_capacity(5);
-        if let Some(href) = seg.link {
+        if let Some(href) = link {
             want.push(Tag::A(href));
-        } else if let Some(mi) = seg.mention_link {
+        } else if let Some(mi) = mention_link {
             want.push(Tag::Mention(mi));
         }
         if seg.style.bold || seg.mention.is_some() {
@@ -1225,7 +1309,7 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         }
         if seg.style.spoiler {
             em.mark_spoiler(start16);
-            if let Some(mi) = seg.mention_link {
+            if let Some(mi) = mention_link {
                 mention_spoilers[mi] = true;
             }
         }
@@ -1234,12 +1318,12 @@ pub(crate) fn render_with(text: &Text, names: &dyn Names, urls: Vec<(usize, usiz
         tag.close(&mut em.html);
     }
 
-    links.retain(|l| !spoiled.contains(l));
     let jumbo = text.ranges.is_empty() && is_jumbo_emoji(body);
     RichText {
         html: em.html,
         plain: em.plain,
         spoilers: em.spoilers,
+        tabs: em.tabs,
         jumbo,
         more: false,
         more_words: 0,
@@ -1394,6 +1478,134 @@ mod tests {
         assert_whitelisted(&h);
         let h = html("x y", &[(0, 3, RangeKind::Mono)]);
         assert_eq!(h, "<code>x y</code>");
+    }
+
+    /// A link any part of which lies under a spoiler is no link on any part of it: the visible
+    /// part carries no `href`, so the hidden text cannot show in a hover, in the question or in
+    /// what a click opens. A link beside a spoiler keeps its `href`.
+    #[test]
+    fn a_link_under_a_spoiler_in_part_is_no_link_on_any_part() {
+        // A bare address, the last five letters hidden.
+        let body = "see https://secret.example/token";
+        let r = render(&text(body, &[(27, 5, RangeKind::Spoiler)]), &TestNames);
+        assert!(!r.html.contains("href"), "{}", r.html);
+        assert!(!r.html.contains("<a"), "{}", r.html);
+        assert!(r.html.contains("https://secret.example/"), "{}", r.html);
+        assert!(r.links.is_empty());
+        // A [text](url) link whose text is partly hidden.
+        let ranges = [
+            (0, 5, RangeKind::Link("https://c.example/hidden".into())),
+            (2, 3, RangeKind::Spoiler),
+        ];
+        let r = render(&text("click", &ranges), &TestNames);
+        assert!(!r.html.contains("<a"), "{}", r.html);
+        assert!(!r.html.contains("hidden"), "{}", r.html);
+        assert!(r.links.is_empty());
+        // A wholly hidden link.
+        let r = render(
+            &text("https://d.example/x", &[(0, 19, RangeKind::Spoiler)]),
+            &TestNames,
+        );
+        assert!(!r.html.contains("<a"), "{}", r.html);
+        assert!(r.links.is_empty());
+        // A link next to a spoiler, not under it, stays a link.
+        let r = render(
+            &text("https://e.example/ secret", &[(19, 6, RangeKind::Spoiler)]),
+            &TestNames,
+        );
+        assert!(
+            r.html.contains("<a href=\"https://e.example/\""),
+            "{}",
+            r.html
+        );
+        assert_eq!(r.links, ["https://e.example/"]);
+    }
+
+    /// Every link any part of which lies under a spoiler loses its href, not only the one a run
+    /// carries: an outer link whose address spells the hidden text must not keep it.
+    #[test]
+    fn receive_nested_link_outer_keeps_href_when_inner_spoiled() {
+        let body = "https://a.example/token";
+        let outer = RangeKind::Link("https://a.example/token".into());
+        let inner = RangeKind::Link("https://b.example/".into());
+        let check = |r: &RichText| {
+            assert!(!r.html.contains("href"), "{}", r.html);
+            assert!(!r.html.contains("<a"), "{}", r.html);
+            assert!(r.links.is_empty(), "{:?}", r.links);
+        };
+        // The measured case: the inner link and the spoiler on the same six bytes.
+        let r = render(
+            &text(
+                body,
+                &[
+                    (0, 23, outer.clone()),
+                    (17, 6, inner.clone()),
+                    (17, 6, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        check(&r);
+        // The spoiler lies under the outer link only (inner link elsewhere in the text).
+        let body2 = "https://a.example/token and https://b.example/";
+        let r = render(
+            &text(
+                body2,
+                &[
+                    (0, 23, outer.clone()),
+                    (28, 18, inner.clone()),
+                    (17, 6, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        assert!(!r.html.contains("href=\"https://a.example"), "{}", r.html);
+        assert!(
+            r.html.contains("<a href=\"https://b.example/\""),
+            "{}",
+            r.html
+        );
+        assert_eq!(r.links, vec!["https://b.example/".to_owned()]);
+        // Both links spoiled.
+        let r = render(
+            &text(
+                body,
+                &[
+                    (0, 23, outer.clone()),
+                    (17, 6, inner.clone()),
+                    (17, 6, RangeKind::Spoiler),
+                    (0, 5, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        check(&r);
+        // Crossing ranges: the link ends inside the spoiler.
+        let r = render(
+            &text(
+                body,
+                &[
+                    (0, 20, RangeKind::Link("https://a.example/tok".into())),
+                    (10, 20, RangeKind::Link("https://b.example/".into())),
+                    (18, 5, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        check(&r);
+        // An address the text holds by itself inside a [text](url) link, a spoiler on part of it.
+        let body3 = "see https://c.example/x end";
+        let r = render(
+            &text(
+                body3,
+                &[
+                    (0, 27, RangeKind::Link("https://d.example/".into())),
+                    (20, 2, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        check(&r);
     }
 
     /// "Copy Link Address": each link once, in reading order; what a spoiler covers stays hidden.
@@ -3463,5 +3675,49 @@ mod tests {
         assert_eq!(person_last.plain, "hi @Olena");
         assert_eq!(person_last.mentions, vec![olena_id()]);
         assert_eq!(person_last.html.matches("kourier:mention/0").count(), 1);
+    }
+
+    // receive-autolink-blocks-text-form-close: trailing backticks are no part of an address.
+    #[test]
+    fn receive_autolink_blocks_text_form_close() {
+        assert_eq!(find_urls("https://a.example/y```"), vec![(0, 19)]);
+        assert_eq!(find_urls("https://a.example/y`"), vec![(0, 19)]);
+        // A backtick inside an address stays.
+        assert_eq!(find_urls("https://a.example/a`b"), vec![(0, 21)]);
+        // Trimmed together with the other trailing marks, in any order.
+        assert_eq!(find_urls("https://a.example/y.`"), vec![(0, 19)]);
+        assert_eq!(find_urls("https://a.example/y`."), vec![(0, 19)]);
+        assert_eq!(find_urls("(https://a.example/y`)"), vec![(1, 20)]);
+        // A balanced bracket behind a backtick keeps both.
+        assert_eq!(find_urls("https://a.example/(y`)"), vec![(0, 22)]);
+        let r = render(&Text::plain("go https://a.example/y```"), &TestNames);
+        assert_eq!(r.links, vec!["https://a.example/y".to_owned()]);
+        assert!(r.html.ends_with("</a>```"), "{}", r.html);
+    }
+
+    // receive-mention-in-spoiled-link-loses-its-link
+    #[test]
+    fn receive_mention_in_spoiled_link_loses_its_link() {
+        let m = MENTION_PLACEHOLDER;
+        let body = format!("{m} docs");
+        let r = render(
+            &text(
+                &body,
+                &[
+                    (0, 3, RangeKind::Mention(olena_id())),
+                    (0, 8, RangeKind::Link("https://e.example/".into())),
+                    (4, 4, RangeKind::Spoiler),
+                ],
+            ),
+            &TestNames,
+        );
+        assert!(r.links.is_empty());
+        assert!(
+            r.html.starts_with("<a href=\"kourier:mention/0\"><b>@"),
+            "{}",
+            r.html
+        );
+        assert_eq!(r.mentions.len(), 1);
+        assert_eq!(r.mention_spoilers, vec![false]);
     }
 }

@@ -1916,6 +1916,8 @@ pub struct SaveFacts {
     /// What the first bytes of the plaintext say it is; `None` for a file that is not here, a
     /// type the sniffer does not know, or a blob that does not open.
     pub sniffed: Option<String>,
+    /// The plaintext size in bytes as the core recorded it; `None` when it did not.
+    pub size: Option<u64>,
 }
 
 impl std::fmt::Debug for SaveFacts {

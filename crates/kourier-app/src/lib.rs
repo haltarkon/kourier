@@ -17,6 +17,8 @@
 //!   environment (architecture §8.10).
 //! - [`slicers`]: "Open in Slicer": the fixed table of four slicers, finding the installed ones in the
 //!   applications directories and the command that starts one with a copy of a 3D model.
+//! - [`attach`]: what the composer's file strip needs below the seam: the look at a file, a folder's
+//!   listing with the picture check, and the jobs that count, list and pack folders (`FolderJobs`).
 //! - [`folders`]: a folder given to the composer: the walk, and the one archive made of it.
 //! - [`about`]: name, version, summary, licence, links and credits, as plain data for a front-end's
 //!   About page (§8.10).
@@ -33,6 +35,7 @@
 pub mod about;
 pub mod app;
 pub mod appimage;
+pub mod attach;
 pub mod config;
 pub mod desktop;
 #[cfg(debug_assertions)]
@@ -47,10 +50,12 @@ pub mod folders;
 pub mod keys;
 pub mod logging;
 pub mod media;
+pub mod open_media;
 pub mod opener;
 pub mod paths;
 #[cfg(feature = "perf")]
 pub mod perf;
+pub mod picture;
 pub mod prefs;
 pub mod process;
 pub mod restart;

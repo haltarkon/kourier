@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use kourier_backend_api::BackendEvent;
-use kourier_core::facade::{CoreHandle, UiCommand};
+use kourier_core::facade::{CoreHandle, UiCommand, UiEvent};
 use kourier_fake::scripts::{own, remote, signal_features};
 use kourier_fake::{FakeNetwork, Script};
 use kourier_model::{
@@ -247,6 +247,100 @@ pub(crate) fn extra_accounts(accounts: u8, script: &Script) -> Result<Option<Ext
         None
     };
     Ok(Some(Extra { second, whatsapp }))
+}
+
+/// The fake that plays WhatsApp for a fixture with WhatsApp turned on and no account of it yet
+/// (`FixtureOptions::whatsapp_on`, the engine's restart after "Turn On and Restart"), and the
+/// profile pictures of the account its link makes. The account ("Demo Phone") has the three
+/// chats of the blended pages' WhatsApp account under ids of its own, dated among the fixture
+/// account's chats (`script`'s); its pinned chat also holds a picture and an album of three, then
+/// the fixture's file and voice note (`fixture_media::with_fixture_media`, which also gives the
+/// people and the account their pictures). The link is WhatsApp's: a QR code (three codes, the
+/// last scanned) or the pair code `ABCD1234`, typed on the phone ten seconds after it shows.
+pub(crate) fn whatsapp_link(
+    script: &Script,
+) -> Result<(FakeNetwork, crate::fixture_media::FixtureAvatars), AppError> {
+    use kourier_fake::attachments::synthetic_image;
+    use kourier_fake::{LoginScript, PairCodeScript};
+    const ACCOUNT: u64 = 4;
+    let ends = chat_ends(script);
+    let mut wa = script_of("whatsapp link", "Demo Phone", ACCOUNT, WHATSAPP, &ends)?;
+    let chat = &WHATSAPP[0];
+    let peer = user(ACCOUNT, chat.people[0].1)?;
+    let key = ConvKey::Direct(peer.clone());
+    let end = slot_time(&ends, chat.slot);
+    let media = |at: i64, attachments: Vec<kourier_model::Attachment>| {
+        let mut msg = remote(&key, &peer, &at.to_string(), at, "");
+        msg.body = Body::Media {
+            attachments,
+            caption: None,
+        };
+        msg.read = true;
+        BackendEvent::Message(msg)
+    };
+    wa = wa.deliver(vec![
+        media(end + 60_000, vec![synthetic_image(1280, 960, 41)]),
+        media(
+            end + 120_000,
+            vec![
+                synthetic_image(960, 1280, 42),
+                synthetic_image(1280, 960, 43),
+                synthetic_image(1024, 1024, 44),
+            ],
+        ),
+    ]);
+    let (wa, avatars) = crate::fixture_media::with_fixture_media(wa);
+    let mut wa = kourier_fake::scripts::as_whatsapp(wa);
+    // (WhatsApp names no device: no device-name step.)
+    wa.login = LoginScript::Qr {
+        ask_device_name: false,
+        codes: 3,
+        valid_for: Duration::from_secs(5),
+        scanned_at: Some(2),
+        linked_as: None,
+    };
+    let wa = wa.with_pair_code(PairCodeScript::new("ABCD1234"));
+    Ok((FakeNetwork::playing(NetworkKind::WhatsApp, wa), avatars))
+}
+
+/// Writes `avatars` into the blob directory of every WhatsApp account the core adds, when it
+/// announces it ([`UiEvent::AccountAdded`], before the account's first login step, so before its
+/// data names the files); a missed announcement (the receiver lagged) looks at every account.
+/// Ends with the core or at `stop`.
+pub(crate) async fn write_whatsapp_avatars(
+    core: CoreHandle,
+    mut events: tokio::sync::broadcast::Receiver<UiEvent>,
+    paths: crate::paths::Paths,
+    avatars: crate::fixture_media::FixtureAvatars,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    use kourier_core::facade::{Query, QueryData};
+    use tokio::sync::broadcast::error::RecvError;
+    let mut written = std::collections::HashSet::new();
+    loop {
+        let event = tokio::select! {
+            () = stop.cancelled() => return,
+            e = events.recv() => e,
+        };
+        match event {
+            Ok(UiEvent::AccountAdded { .. }) | Err(RecvError::Lagged(_)) => {}
+            Ok(_) => continue,
+            Err(RecvError::Closed) => return,
+        }
+        let Ok(QueryData::Accounts(accounts)) = core.query(Query::Accounts).await else {
+            continue;
+        };
+        for account in accounts
+            .iter()
+            .filter(|a| a.network == NetworkKind::WhatsApp)
+        {
+            if written.insert(account.uuid)
+                && let Err(e) = avatars.write(&paths.blobs_dir(&account.uuid))
+            {
+                tracing::warn!(error = %e, "fixture WhatsApp avatars not written");
+            }
+        }
+    }
 }
 
 /// Links the extra accounts, one after the other, and waits for each one's data to be in the
