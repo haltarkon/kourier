@@ -254,6 +254,21 @@ impl Env {
         f(&conn)
     }
 
+    /// Sets `view_once` on the stored message with this network id. No ingest leaves a view-once
+    /// message with a file (`hide_view_once`), so the rules that refuse such files are a second
+    /// line, and this is how a test gives them something to refuse.
+    pub fn mark_view_once(&self, local: i64) {
+        let conn = kourier_db::open(&self.core_db(), &kourier_db::DbKey::from(CORE_KEY))
+            .expect("open core.db");
+        let changed = conn
+            .execute(
+                "UPDATE messages SET view_once = 1 WHERE net_local = ?1",
+                [local.to_string()],
+            )
+            .expect("mark");
+        assert_eq!(changed, 1);
+    }
+
     /// search.db, beside core.db under the same key (the core's default for tests).
     pub fn search_db(&self) -> PathBuf {
         kourier_core::search_db_beside(&self.core_db())

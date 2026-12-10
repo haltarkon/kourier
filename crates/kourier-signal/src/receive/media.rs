@@ -177,6 +177,8 @@ pub(crate) fn attachment(
     let kind = kind.unwrap_or_else(|| kind_of(&mime, pointer.flags.unwrap_or(0)));
     let valid = Pointer::from_proto(pointer).is_ok();
     Attachment {
+        preview: None,
+        still: Default::default(),
         id: None,
         kind,
         size: u64::from(pointer.size.unwrap_or(0)),
@@ -260,6 +262,8 @@ pub(crate) fn file_pointer_attachment(
         None => None,
     };
     Attachment {
+        preview: None,
+        still: Default::default(),
         id: None,
         kind,
         size: locator.map_or(0, |l| u64::from(l.size)),

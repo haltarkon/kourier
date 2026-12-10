@@ -223,6 +223,11 @@ harness = false
 name = "transfer_review_ui"
 harness = false
 
+# Previews of videos: the still frame, the moving preview under the pointer, the viewer's.
+[[test]]
+name = "video_ui"
+harness = false
+
 # Picture quality in the timeline (P1): the file where the thumbnail cannot cover the size.
 [[test]]
 name = "picture_ui"

@@ -99,6 +99,21 @@ fn has_attachments(body: &Body) -> bool {
     matches!(body, Body::Media { .. } | Body::Sticker(_))
 }
 
+/// A view-once message with a file is the "view-once" line and nothing else, whatever its
+/// backend sent: no attachment row (so no pointer or key, no download, no thumbnail), no
+/// caption, nothing raw. It is opened on the phone. What an earlier build stored of one is
+/// rewritten the same way by migration 30.
+fn hide_view_once(m: &mut IncomingMessage) {
+    if m.view_once && has_attachments(&m.body) {
+        m.body = Body::Unsupported {
+            kind_hint: "view-once".to_owned(),
+            summary: None,
+        };
+        m.raw = None;
+        m.edits.clear();
+    }
+}
+
 /// Body kinds that a later real message replaces in place (§3.9 placeholder replacement).
 fn is_replaceable_placeholder(kind: &str, body: &str) -> bool {
     kind == "Placeholder"
@@ -322,6 +337,7 @@ impl Apply<'_> {
             return self.call_signal(m, line, history);
         }
         m.body.sanitize_ranges();
+        hide_view_once(&mut m);
         let key = self.canon_conv(&m.conv)?;
         // A remote origin naming one of our ids is our own message (contract §10.2).
         let origin = match m.origin.clone() {
@@ -871,8 +887,8 @@ impl Apply<'_> {
         };
         let mut stmt = self.conn.prepare_cached(
             "INSERT OR IGNORE INTO attachments(message_id, idx, kind, mime, size, file_name, width,
-               height, duration_ms, blurhash, waveform, caption, state, remote, long_text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+               height, duration_ms, blurhash, waveform, caption, state, remote, long_text, preview)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         for (idx, a) in list.into_iter().enumerate() {
             stmt.execute(params![
@@ -891,6 +907,7 @@ impl Apply<'_> {
                 sql::to_json(&a.state)?,
                 a.remote.as_ref().map(sql::blob_to_sql),
                 a.long_text,
+                sender_frame(a),
             ])?;
         }
         Ok(())
@@ -1151,9 +1168,61 @@ pub(crate) fn merge_out(
     }
 }
 
+/// The most bytes of the small picture a message may carry with a video (WhatsApp's are a few
+/// KiB; the media handle table holds them in memory).
+pub(crate) const MAX_SENDER_FRAME_BYTES: usize = 32 * 1024;
+/// The longest edge such a picture may state: what a few KiB cannot honestly hold more of.
+const MAX_SENDER_FRAME_EDGE: u32 = 640;
+
+/// The small picture of `a` the core keeps: only for a video, only a JPEG, and only a small one
+/// (these are bytes from the network that are drawn without being asked for).
+fn sender_frame(a: &kourier_model::Attachment) -> Option<&[u8]> {
+    let bytes = a.preview.as_deref()?;
+    let video = a.kind.is_clip(&a.mime);
+    let small = bytes.len() <= MAX_SENDER_FRAME_BYTES && bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    (video && small && !a.long_text)
+        .then(|| kourier_media::probe(bytes).ok())
+        .flatten()
+        .filter(|i| i.width <= MAX_SENDER_FRAME_EDGE && i.height <= MAX_SENDER_FRAME_EDGE)
+        .map(|_| bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_small_jpeg_of_a_video_is_kept_from_the_network() {
+        use kourier_model::{Attachment, AttachmentKind};
+        let jpeg = |width: u32, height: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(width, height, image::Rgb([10, 20, 30]))
+                .write_to(&mut out, image::ImageFormat::Jpeg)
+                .expect("encoded");
+            out.into_inner()
+        };
+        let video = |preview: Vec<u8>| Attachment {
+            kind: AttachmentKind::Video,
+            mime: "video/mp4".into(),
+            preview: Some(preview),
+            ..Attachment::default()
+        };
+        let small = jpeg(64, 48);
+        assert_eq!(sender_frame(&video(small.clone())), Some(&small[..]));
+        assert_eq!(sender_frame(&video(jpeg(641, 8))), None, "too wide");
+        assert_eq!(sender_frame(&video(jpeg(8, 641))), None, "too tall");
+        let mut long = small.clone();
+        long.resize(MAX_SENDER_FRAME_BYTES + 1, 0);
+        assert_eq!(sender_frame(&video(long)), None, "too many bytes");
+        assert_eq!(sender_frame(&video(b"GIF89a".to_vec())), None, "no JPEG");
+        let picture = Attachment {
+            kind: AttachmentKind::Image,
+            mime: "image/jpeg".into(),
+            preview: Some(small),
+            ..Attachment::default()
+        };
+        assert_eq!(sender_frame(&picture), None, "not a video");
+    }
 
     fn uid(s: &str) -> String {
         s.to_owned()

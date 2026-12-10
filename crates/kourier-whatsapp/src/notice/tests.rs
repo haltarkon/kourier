@@ -555,6 +555,35 @@ fn placeholder_in_group() -> (IncomingMessage, Placeholder) {
 }
 
 #[test]
+fn a_view_once_message_the_phone_keeps_is_the_view_once_line_and_not_a_failure() {
+    let events = undecryptable(
+        &lost(
+            "31000000002@s.whatsapp.net",
+            "31000000002@s.whatsapp.net",
+            false,
+            DecryptFailMode::Show,
+            Some(UnavailableType::ViewOnce),
+        ),
+        NOW,
+    )
+    .expect("a line");
+    checked(&events);
+    let [BackendEvent::Message(message)] = events.as_slice() else {
+        panic!("not one message: {events:?}")
+    };
+    assert_eq!(
+        message.body,
+        Body::Unsupported {
+            kind_hint: "view-once".into(),
+            summary: None
+        }
+    );
+    assert!(message.view_once);
+    assert_eq!(&*message.local, "3EB0DEAD");
+    assert_eq!(message.sent_at, 1_700_000_200_000);
+}
+
+#[test]
 fn a_hidden_failure_is_nothing_and_an_unavailable_message_is_not_resendable() {
     // WhatsApp marks the failures of a reaction, an edit and the other protocol messages `hide`.
     assert_eq!(
@@ -570,12 +599,8 @@ fn a_hidden_failure_is_nothing_and_an_unavailable_message_is_not_resendable() {
         ),
         None
     );
-    // View-once, hosted and bot messages never come to a companion: the placeholder promises no resend.
-    for kind in [
-        UnavailableType::ViewOnce,
-        UnavailableType::Hosted,
-        UnavailableType::Bot,
-    ] {
+    // Hosted and bot messages never come to a companion: the placeholder promises no resend.
+    for kind in [UnavailableType::Hosted, UnavailableType::Bot] {
         let (_, placeholder) = placeholder(&lost(
             "31000000002@s.whatsapp.net",
             "31000000002@s.whatsapp.net",

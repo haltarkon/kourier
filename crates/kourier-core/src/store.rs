@@ -63,6 +63,12 @@ pub const MIGRATIONS: Migrations = Migrations::new(
         // (Forward line F1, the forward state of a message; the number is settled at the landing,
         // the tests find the step by its name, `_forwarded`.)
         migration!(28, "0028_forwarded"),
+        // (Video previews: the small picture a message carries with a video; the tests find the
+        // step by its name, `_video_previews`.)
+        migration!(29, "0029_video_previews"),
+        // (View-once media is not kept: what was stored becomes the line; the tests find the
+        // step by its name, `_view_once`.)
+        migration!(30, "0030_view_once"),
     ],
 );
 

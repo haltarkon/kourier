@@ -1,6 +1,6 @@
 //! Export Selected below the UI (architecture §5.8.3): the plan query and the archive command
-//! on a core over the fake that plays WhatsApp (the one network whose view-once messages keep
-//! an attachment). Synthetic data only.
+//! on a core over the fake that plays WhatsApp. No view-once message keeps a file, so the rules
+//! about one are tried on a row marked after the fact. Synthetic data only.
 
 use crate::support;
 
@@ -160,7 +160,8 @@ fn script(state: Option<ChatExport>) -> Script {
                     attachments: vec![synthetic_image(640, 480, 12)],
                     caption: Some(Text::plain("a view-once caption")),
                 },
-                true,
+                // Marked view-once once its file is here (`Scene::new`).
+                false,
                 false,
             ),
             media(T0 + TIMED, synthetic_image(320, 200, 13), false, true),
@@ -245,6 +246,13 @@ impl Scene {
                     && gone
                     && [PHOTO, FILE, ONCE, TIMED, BIG].iter().all(|n| here(*n))
                 {
+                    env.mark_view_once(T0 + ONCE);
+                    let rows = env
+                        .timeline(conv)
+                        .await
+                        .into_iter()
+                        .filter(|r| r.sent_at >= T0)
+                        .collect();
                     return Self { env, conv, rows };
                 }
             }

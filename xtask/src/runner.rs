@@ -140,6 +140,10 @@ pub const QT: [&str; 2] = ["-p", "kourier-qt"];
 /// them (`kourier-whatsapp/tests/support/offline.rs`).
 pub const REQUIRE_UNSHARE_ENV: &str = "KOURIER_REQUIRE_UNSHARE";
 
+/// Set to `1` in every test step: the tests that picture videos (`kourier-video` and its users)
+/// FAIL without an `ffmpeg` and `ffprobe` that can be run locked down, instead of skipping.
+pub const REQUIRE_FFMPEG_ENV: &str = "KOURIER_REQUIRE_FFMPEG";
+
 /// Set (to `1`; the tests read "set to anything") in every test step: the Signal mock-server
 /// tests FAIL when Node 24 or the harness's `node_modules` is missing instead of printing
 /// "skipping" and passing, so a green run, and the record `green` keeps of it, has run them (T5
@@ -201,6 +205,7 @@ fn test_command(engine: Engine, select: &[&str]) -> Command {
     };
     cmd.args(select);
     cmd.env(REQUIRE_UNSHARE_ENV, "1");
+    cmd.env(REQUIRE_FFMPEG_ENV, "1");
     cmd.env(REQUIRE_MOCK_HARNESS_ENV, "1");
     with_test_tmp(&mut cmd);
     cmd
@@ -410,7 +415,11 @@ mod tests {
                 .get_envs()
                 .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_owned())))
                 .collect();
-            for name in [REQUIRE_MOCK_HARNESS_ENV, REQUIRE_UNSHARE_ENV] {
+            for name in [
+                REQUIRE_MOCK_HARNESS_ENV,
+                REQUIRE_UNSHARE_ENV,
+                REQUIRE_FFMPEG_ENV,
+            ] {
                 assert_eq!(
                     env.get(name).and_then(|v| v.as_deref()),
                     Some(std::ffi::OsStr::new("1")),

@@ -327,6 +327,7 @@ fn styles_mentions_links_edits_reactions_and_quotes() {
         users: vec![None, Some(user("bob"))],
     }];
     r.reply = Some(ReplyPreview {
+        view_once: false,
         target: Some(MessageId(0)),
         state: QuoteState::Known,
         author: Some(user("bob")),
@@ -696,6 +697,7 @@ fn a_left_out_row_and_a_quote_of_a_disappearing_original_show_nothing_without_th
     let quoting = |id: i64, verdict: Option<ExportVerdict>| {
         let mut r = row(id, ada.clone(), Body::text("a reply"));
         r.reply = Some(ReplyPreview {
+            view_once: false,
             target: None,
             state: QuoteState::Missing,
             author: Some(user("ada")),

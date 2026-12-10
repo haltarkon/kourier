@@ -213,6 +213,22 @@ pub enum AttachmentKind {
     File,
 }
 
+impl AttachmentKind {
+    /// Whether an attachment of this kind and type is a video clip: a video, or a "GIF" that is
+    /// one (Signal's GIFs are MP4 clips with a GIF flag). A clip is drawn from a still frame; a
+    /// video sent as a file is a file.
+    pub fn is_clip(self, mime: &str) -> bool {
+        match self {
+            Self::Video => true,
+            Self::Gif => mime
+                .trim_start()
+                .get(..6)
+                .is_some_and(|t| t.eq_ignore_ascii_case("video/")),
+            _ => false,
+        }
+    }
+}
+
 /// Download state of an attachment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AttachmentState {
@@ -329,6 +345,29 @@ pub struct Attachment {
     /// every other file and for a model the core could not read.
     #[serde(skip)]
     pub model: Option<ModelFacts>,
+    /// A small picture of a video that came inside the message itself (a JPEG), shown until the
+    /// file has a frame of its own. Bytes from the network: the core keeps it only when it is a
+    /// small JPEG of a video, and it is drawn only through the fixed-format reader. Not
+    /// log-safe.
+    #[serde(with = "crate::serde_util::b64_opt")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Vec<u8>>,
+    /// What there is to draw of a video; read from the attachment's row, never part of the
+    /// stored body.
+    #[serde(skip)]
+    pub still: Still,
+}
+
+/// What the core has to draw of a video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Still {
+    /// Nothing (also: not a video).
+    #[default]
+    None,
+    /// Only the small picture the message came with.
+    SenderFrame,
+    /// A frame the core took from the file itself.
+    Frame,
 }
 
 /// The facts of a 3D model file the core derived with its still picture (core.db `model_*`
@@ -362,8 +401,9 @@ impl std::hash::Hash for ModelFacts {
 }
 
 crate::redacting_debug!(Attachment {
-    id, kind, mime, size, dims, duration_ms, caption, state, remote, local, thumb, long_text, model
-} redact { file_name, blurhash, waveform, net_ids });
+    id, kind, mime, size, dims, duration_ms, caption, state, remote, local, thumb, long_text, model,
+    still
+} redact { file_name, blurhash, waveform, net_ids, preview });
 
 /// What a backend learned while downloading an attachment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

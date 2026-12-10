@@ -446,6 +446,23 @@ MainWindow {
                 if (!after || JSON.stringify(after) !== JSON.stringify(win.listBefore) || win.noticeChats().length !== 0) return win.later("the list is as it was: " + JSON.stringify(after) + " against " + JSON.stringify(win.listBefore));
                 win.quiet += 1;
                 if (win.quiet < 10) return;
+                win.next("video");
+                return;
+            }
+            case "video": {
+                // "Download videos automatically": off by default, and one click chooses it.
+                const sw = win.find(win.settingsPage, i => i.objectName === "video-download");
+                if (!sw || App.settings.videoDownload === "") return win.later("the video switch and the core's answer");
+                if (sw.text !== "Download videos automatically") return win.fail("the label: " + sw.text);
+                if (sw.description.indexOf("Videos up to 25 MB") !== 0) return win.fail("what it says: " + sw.description);
+                if (!sw.enabled || sw.checked || App.settings.videoDownload !== "off") return win.fail("off by default: " + App.settings.videoDownload);
+                sw.click();
+                win.next("video on");
+                return;
+            }
+            case "video on": {
+                const sw = win.find(win.settingsPage, i => i.objectName === "video-download");
+                if (App.settings.videoDownload !== "on" || !sw.checked) return win.later("the choice is on");
                 win.next("location");
                 return;
             }
@@ -920,6 +937,14 @@ fn quiet_notices_shown(app: &kourier_app::AppHandle) -> bool {
 }
 
 #[allow(clippy::disallowed_methods)] // The test's main thread, not the Qt thread.
+fn videos_automatic(app: &kourier_app::AppHandle) -> bool {
+    match app.runtime().block_on(app.query(Query::VideoDownload)) {
+        Ok(QueryData::VideoDownload { on, .. }) => on,
+        _ => panic!("the choice the core holds"),
+    }
+}
+
+#[allow(clippy::disallowed_methods)] // The test's main thread, not the Qt thread.
 fn policy(app: &kourier_app::AppHandle) -> ExpiryPolicy {
     match app.runtime().block_on(app.query(Query::ExpiryPolicy)) {
         Ok(QueryData::ExpiryPolicy(policy)) => policy,
@@ -1079,8 +1104,9 @@ fn first_session() {
     );
     // The core holds what the page chose last, and the erased message is gone from it.
     assert_eq!(policy(&handle), ExpiryPolicy::KeepUntilConfirmed);
-    // The quiet notices were shown and hidden again.
+    // The quiet notices were shown and hidden again; videos were chosen to come at once.
     assert!(!quiet_notices_shown(&handle));
+    assert!(videos_automatic(&handle));
     let left = texts(&handle, timer);
     assert!(
         !left.iter().any(|t| t == EXPIRING_TEXT),

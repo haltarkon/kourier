@@ -52,11 +52,16 @@ pub(crate) enum Outcome {
         blurhash: String,
         /// The model mark, for a 3D model's still (a picture has none).
         model: Option<kourier_model::ModelFacts>,
+        /// A video's length, as read from the file (anything else has none).
+        duration_ms: Option<u32>,
     },
     /// The whole text of the message (a long text, read and decoded).
     LongText(String),
     /// Nothing to derive (not a picture, or one the core cannot decode).
     Nothing,
+    /// A video, and this computer has nothing to take a frame with: its row stays as it is
+    /// and the next start looks at it again.
+    Later,
     /// The file is missing or does not decrypt: the attachment must be downloaded again.
     Unreadable,
 }
@@ -77,6 +82,9 @@ pub(crate) fn compute(blob_dir: &Path, job: &DeriveJob) -> Outcome {
     }
     if job.is_model() {
         return compute_model(blob_dir, job, &path, &key);
+    }
+    if job.is_video() {
+        return compute_video(blob_dir, job, &path, &key);
     }
     if !job.is_picture() {
         // Only check that the file is there and opens.
@@ -114,11 +122,110 @@ pub(crate) fn compute(blob_dir: &Path, job: &DeriveJob) -> Outcome {
             height: derived.height,
             blurhash: derived.blurhash,
             model: None,
+            duration_ms: None,
         },
         Err(e) => {
             tracing::warn!(error = %e, "writing a thumbnail failed");
             Outcome::Nothing
         }
+    }
+}
+
+/// JPEG quality of a video's still frame.
+const VIDEO_STILL_QUALITY: f32 = 0.8;
+
+/// The still picture of a video.
+pub(super) struct VideoStill {
+    /// The frame, as a JPEG.
+    pub(super) jpeg: kourier_media::Encoded,
+    pub(super) blurhash: String,
+    /// The size the video is shown in, not the size of the cut-down frame.
+    pub(super) dims: (u32, u32),
+    pub(super) duration_ms: Option<u32>,
+}
+
+/// Why a video has no still picture.
+pub(super) enum NoStill {
+    /// Its file could not be read.
+    Blob(BlobError),
+    /// No frame could be made of it.
+    Video(kourier_video::Error),
+}
+
+/// A still of the video in the encrypted file at `path`. The plain bytes stay in memory.
+pub(super) fn video_still(path: &Path, key: &FileKey) -> Result<VideoStill, NoStill> {
+    use kourier_video::{Error, POSTER_EDGE, Video};
+    let mut blob = kourier_blob::BlobReader::open(path, key).map_err(NoStill::Blob)?;
+    let video = Video::in_memory(|out| std::io::copy(&mut blob, out).map(|_| ()));
+    let mut video = video.map_err(|e| match e {
+        Error::Io(e) => match BlobError::from_io(e) {
+            // Too large to hold, or no memory for it now: no statement about the file.
+            BlobError::Io(e) => NoStill::Video(e.into()),
+            e => NoStill::Blob(e),
+        },
+        e => NoStill::Video(e),
+    })?;
+    // The size and length are extras: a frame is taken without them too.
+    let info = video.info().ok();
+    let length = info.and_then(|i| i.duration_ms);
+    let frame = video.poster(length, POSTER_EDGE).map_err(NoStill::Video)?;
+    drop(video);
+    let no_picture = || NoStill::Video(Error::NotAVideo);
+    let size = (frame.width, frame.height);
+    let mut pixels = frame.rgb;
+    let picture = kourier_media::Decoded::from_rgb8(size.0, size.1, std::mem::take(&mut *pixels))
+        .ok_or_else(no_picture)?;
+    Ok(VideoStill {
+        jpeg: picture
+            .encode_jpeg(Some(POSTER_EDGE), VIDEO_STILL_QUALITY)
+            .map_err(|_| no_picture())?,
+        blurhash: picture.blurhash().map_err(|_| no_picture())?,
+        dims: info
+            .map(|i| (i.width, i.height))
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .unwrap_or(size),
+        duration_ms: length.map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
+    })
+}
+
+fn compute_video(blob_dir: &Path, job: &DeriveJob, path: &Path, key: &FileKey) -> Outcome {
+    let still = match video_still(path, key) {
+        Ok(s) => s,
+        Err(NoStill::Blob(e)) => return unreadable(job, &e),
+        Err(NoStill::Video(e)) => return no_frame(job, &e),
+    };
+    let store = match super::core_store(blob_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "opening the blob store failed");
+            return Outcome::Nothing;
+        }
+    };
+    match store.import_volatile(&mut still.jpeg.bytes.as_slice()) {
+        Ok((id, key, size)) => Outcome::Thumb {
+            path: super::core_path(&id),
+            key,
+            size,
+            mime: still.jpeg.mime,
+            width: still.dims.0,
+            height: still.dims.1,
+            blurhash: still.blurhash,
+            model: None,
+            duration_ms: still.duration_ms,
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "writing a thumbnail failed");
+            Outcome::Nothing
+        }
+    }
+}
+
+fn no_frame(job: &DeriveJob, e: &kourier_video::Error) -> Outcome {
+    // Only the id and the kind of error: nothing of the file.
+    tracing::debug!(attachment = job.attachment.0, error = %e, "no frame of a video");
+    match e {
+        kourier_video::Error::Unavailable => Outcome::Later,
+        _ => Outcome::Nothing,
     }
 }
 
@@ -191,6 +298,7 @@ fn compute_model(blob_dir: &Path, job: &DeriveJob, path: &Path, key: &FileKey) -
             width: still.width,
             height: still.height,
             blurhash: String::new(),
+            duration_ms: None,
             model: Some(kourier_model::ModelFacts {
                 x_mm: mesh.max[0] - mesh.min[0],
                 y_mm: mesh.max[1] - mesh.min[1],
@@ -286,6 +394,7 @@ fn record(
             height,
             blurhash,
             model,
+            duration_ms,
         } => {
             tx.prepare_cached(
                 "INSERT INTO files(account_id, path, key, size, mime, purpose)
@@ -308,7 +417,7 @@ fn record(
                 "UPDATE attachments SET thumb_file_id = ?2, blurhash = coalesce(blurhash, ?3),
                    width = ?4, height = ?5, derived_at = ?6,
                    model_x_mm = ?7, model_y_mm = ?8, model_z_mm = ?9, model_tris = ?10,
-                   model_tint = ?11
+                   model_tint = ?11, duration_ms = coalesce(duration_ms, ?12)
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -323,6 +432,7 @@ fn record(
                 model.map(|m| f64::from(m.z_mm)),
                 model.map(|m| i64::from(m.tris)),
                 model.map(|m| i64::from(m.tint)),
+                duration_ms,
             ])?;
             if let Some(old) = old_thumb {
                 let p: Option<String> = tx
@@ -338,6 +448,8 @@ fn record(
             tx.prepare_cached("UPDATE attachments SET derived_at = ?2 WHERE id = ?1")?
                 .execute((job.attachment.0, now))?;
         }
+        // Nothing changed: `derived_at` stays empty, so the next start asks again.
+        Outcome::Later => return Ok(()),
         Outcome::Unreadable => {
             tx.prepare_cached(
                 "UPDATE attachments SET file_id = NULL, state = ?2, derived_at = ?3 WHERE id = ?1",
@@ -833,6 +945,144 @@ mod tests {
                 .expect("jobs")
                 .is_empty()
         );
+    }
+
+    /// A video's pointer says nothing true until the file is here: then it has a frame, the size
+    /// it is shown in and its length.
+    #[test]
+    fn a_downloaded_video_gets_a_frame_its_size_and_its_length() {
+        if !kourier_video::available() {
+            assert!(
+                std::env::var_os("KOURIER_REQUIRE_FFMPEG").is_none(),
+                "ffmpeg and ffprobe are required here"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let movie = dir.path().join("m.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .args([
+                "color=c=red:size=320x180:rate=10:duration=2",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&movie)
+            .status()
+            .expect("ffmpeg starts");
+        assert!(made.success());
+        let bytes = std::fs::read(&movie).expect("movie");
+
+        let (mut h, blobs) = downloaded_as(dir.path(), &bytes, "Video", "video/mp4");
+        let account = h.account();
+        let jobs = crate::ingest::pending_derives(h.connection(), account).expect("jobs");
+        assert_eq!(jobs.len(), 1);
+        let outcome = compute(&blobs, &jobs[0]);
+        assert!(matches!(
+            outcome,
+            Outcome::Thumb {
+                mime: "image/jpeg",
+                ..
+            }
+        ));
+        commit(
+            h.connection_mut(),
+            account,
+            MsgIdScope::AccountAuthor,
+            2_000,
+            &jobs[0],
+            outcome,
+        )
+        .expect("commit");
+        let (thumb, blurhash, w, h_, ms): (bool, bool, i64, i64, i64) = h
+            .connection()
+            .query_row(
+                "SELECT thumb_file_id IS NOT NULL, blurhash IS NOT NULL, width, height,
+                        duration_ms FROM attachments",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .expect("row");
+        assert!(thumb && blurhash);
+        assert_eq!((w, h_), (320, 180));
+        assert!((1_900..=2_100).contains(&ms), "{ms}");
+    }
+
+    /// A "video" no frame can be taken from stays a plain video and is not asked about again.
+    #[test]
+    fn a_broken_video_stays_as_it_was() {
+        if !kourier_video::available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (h, blobs) =
+            downloaded_as(dir.path(), b"\0\0\0\x18ftypisom junk", "Video", "video/mp4");
+        let jobs = crate::ingest::pending_derives(h.connection(), h.account()).expect("jobs");
+        assert!(matches!(compute(&blobs, &jobs[0]), Outcome::Nothing));
+    }
+
+    /// One received message with one attachment of `kind`, downloaded with `bytes` and waiting
+    /// to be derived. The harness and the account's blob directory.
+    fn downloaded_as(
+        dir: &std::path::Path,
+        bytes: &[u8],
+        kind: &str,
+        mime: &str,
+    ) -> (IngestHarness, std::path::PathBuf) {
+        let blobs = dir.join("blobs");
+        let alice = UserId::parse(ALICE).expect("id");
+        let conv = ConvKey::Direct(alice.clone());
+        let mut h = IngestHarness::open(
+            &dir.join("core.db"),
+            &kourier_db::DbKey::from([5; 32]),
+            NetworkKind::Fake,
+            MsgIdScope::AccountAuthor,
+            &[UserId::parse(ME).expect("id")],
+        )
+        .expect("harness");
+        let mut patch = ConversationPatch::new(conv.clone());
+        patch.features = Some(signal_features(false));
+        // A picture's pointer, so the policy fetches it by itself; the row becomes `kind` below.
+        let mut m = remote(&conv, &alice, "1", 1_000, "");
+        m.body = Body::Media {
+            attachments: vec![synthetic_image(64, 48, 1)],
+            caption: None,
+        };
+        h.apply(vec![
+            BackendEvent::ConversationUpsert(patch),
+            BackendEvent::Message(m),
+        ])
+        .expect("apply");
+        let (att, path, key): (i64, String, Vec<u8>) = h
+            .connection()
+            .query_row(
+                "SELECT attachment_id, path, key FROM attachment_downloads",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("a download in flight");
+        let target = blobs.join(&path);
+        std::fs::create_dir_all(target.parent().expect("shard")).expect("shard dir");
+        let key: [u8; 32] = key.try_into().expect("key");
+        kourier_blob::write_all(&target, &FileKey::from_bytes(key), bytes).expect("blob");
+        h.apply(vec![BackendEvent::AttachmentDone {
+            attachment: AttachmentId(att),
+            request: None,
+            result: Ok(AttachmentMeta {
+                size: bytes.len() as u64,
+                mime: None,
+                dims: None,
+                duration_ms: None,
+            }),
+        }])
+        .expect("done");
+        h.connection()
+            .execute(
+                "UPDATE attachments SET kind = ?1, mime = ?2, derived_at = NULL",
+                (kind, mime),
+            )
+            .expect("kind");
+        (h, blobs)
     }
 
     /// A long text that arrives after the message was edited belongs to the original: revision

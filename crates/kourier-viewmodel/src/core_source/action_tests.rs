@@ -980,6 +980,7 @@ fn quotes_show_what_the_core_resolved() {
             attachment: None,
             file_name: None,
             thumb: None,
+            view_once: false,
         };
         // Known, with the original's caption and its thumbnail.
         rows[2].reply = Some(ReplyPreview {
@@ -1064,6 +1065,36 @@ fn quotes_show_what_the_core_resolved() {
     let q = quote(&src, id(7));
     assert_eq!(q.text, "Voice message");
     assert!(q.author.contains("1f2e"), "a short id, never the raw one");
+}
+
+#[test]
+fn a_quote_of_a_view_once_message_says_what_it_was() {
+    let mut store = store(4);
+    store.convs.get_mut(&1).expect("conv")[2].reply = Some(ReplyPreview {
+        target: Some(id(1)),
+        state: CoreQuoteState::Known,
+        author: Some(user(1)),
+        own: false,
+        author_name: Some(Redacted::new("Ari Arden".to_owned())),
+        snapshot: None,
+        text: None,
+        attachment: None,
+        file_name: None,
+        thumb: None,
+        view_once: true,
+    });
+    let (src, _) = opened(&store);
+    let q = quote(&src, id(3));
+    assert_eq!(
+        (q.text.as_str(), q.icon.as_str(), q.state, q.target),
+        (
+            "View-once media",
+            "view-hidden",
+            QuoteState::Known,
+            Some(id(1))
+        )
+    );
+    assert!(q.thumb_url.is_empty() && q.stand_in);
 }
 
 #[test]

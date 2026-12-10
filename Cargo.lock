@@ -2827,6 +2827,7 @@ dependencies = [
  "kourier-media",
  "kourier-mesh",
  "kourier-model",
+ "kourier-video",
  "libc",
  "memchr",
  "proptest",
@@ -3113,6 +3114,16 @@ dependencies = [
  "tracing",
  "webpki-roots",
  "x25519-dalek 2.0.1",
+ "zeroize",
+]
+
+[[package]]
+name = "kourier-video"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 

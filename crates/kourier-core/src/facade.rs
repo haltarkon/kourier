@@ -42,7 +42,10 @@ pub use crate::forward::{
 pub fn inject_forward_fault(conv: Option<kourier_model::ConversationId>) {
     crate::runtime::inject_forward_fault(conv);
 }
-pub use crate::media::{MEDIA_HANDLES, MediaBlob, MediaEntry, MediaHandles, MediaVariant};
+pub use crate::media::{
+    MEDIA_HANDLES, MediaBlob, MediaEntry, MediaHandles, MediaVariant, Pixels, STRIP_FRAMES,
+    local_video_still,
+};
 pub use crate::search::snippet::{Mark as SnippetMark, Snippet};
 /// What [`UiEvent::Notice`] carries, so a front-end can name the notice it shows (the quiet line
 /// for lost history, W4).
@@ -756,6 +759,15 @@ pub enum UiCommand {
     SetQuietNotices {
         /// `true`: quiet notices count for the list; `false`: they do not (the default).
         shown: bool,
+    },
+    /// Whether videos are downloaded as their messages arrive (the default is not: a video waits
+    /// for a click). One setting for the whole core; it holds for messages that arrive from now
+    /// on, under the same limits as pictures (their size, and nothing from a message request or a
+    /// blocked chat). A failure to store it comes as `ActionFailed { account: None, action:
+    /// "SetVideoDownload", subject: ActionSubject::None }`.
+    SetVideoDownload {
+        /// `true`: fetched as they arrive.
+        on: bool,
     },
     /// The UI needs nothing fast for a while (its window was released after it sat hidden
     /// in the tray, §8.2): the core gives back the memory it only keeps for speed, the
@@ -1595,6 +1607,9 @@ pub enum Query {
     /// What [`UiCommand::SetQuietNotices`] chose: `true` when quiet notices are shown in the
     /// list (`false` until the user chooses so).
     QuietNotices,
+    /// What [`UiCommand::SetVideoDownload`] chose, and whether pictures of videos can be made on
+    /// this computer.
+    VideoDownload,
     /// A page of the messages that hold a typed text (G1), newest first, from every account
     /// and both views, or from the chats named. Never a message of a protected chat, a deleted
     /// chat, an account being removed, a deleted, view-once or hidden message (the rules are
@@ -1662,6 +1677,13 @@ pub enum QueryData {
     ExpiryPolicy(ExpiryPolicy),
     /// [`Query::QuietNotices`]: `true` when quiet notices are shown in the list.
     QuietNotices(bool),
+    /// [`Query::VideoDownload`].
+    VideoDownload {
+        /// Videos are downloaded as they arrive.
+        on: bool,
+        /// FFmpeg is installed, so videos get still frames.
+        frames: bool,
+    },
     /// [`Query::Search`].
     Search(SearchPage),
     /// [`Query::SearchQueued`]: the rows in the log.
@@ -3104,6 +3126,8 @@ pub struct ReplyPreview {
     /// media handle the image provider shows as a thumbnail (its thumbnail blob or blurhash,
     /// like any attachment of the timeline). `None` for a missing or deleted original.
     pub thumb: Option<AttachmentId>,
+    /// The original is the "view-once" line: the quote says so and shows nothing of it.
+    pub view_once: bool,
 }
 
 /// One emoji with its reactors.

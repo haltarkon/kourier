@@ -155,6 +155,14 @@ QQC2.AbstractButton {
             sourceSize.height: Math.ceil(height)
         }
 
+        // A video that is here moves while the pointer rests on its square.
+        VideoHover {
+            target: picture
+            attachment: root.attachment
+            crop: true
+            wanted: root.hovered && root.video && root.local && root.url !== ""
+        }
+
         // The glyph in the middle: fetch it, wait, play. Over a picture, so the Complementary
         // set's colors (as every overlay on a picture).
         Rectangle {

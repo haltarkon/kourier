@@ -86,6 +86,22 @@ QtObject {
         return iconBase + name + ".svg";
     }
 
+    // The toggle inside a Kirigami Add-ons settings row (`checkControl`): named after the row and hidden from screen
+    // readers, which meet the row itself (see `SwitchRow` in SettingsPage.qml).
+    function quietToggle(row: Item): void {
+        const walk = item => {
+            if (item.objectName === "checkControl") {
+                item.Accessible.name = Qt.binding(() => row.text);
+                item.Accessible.ignored = true;
+                return;
+            }
+            for (const child of item.children) {
+                walk(child);
+            }
+        };
+        walk(row);
+    }
+
     // The application's logo, for `Kirigami.Icon.source`: the icon theme's own icon of the
     // application id when the theme has one (an installed Kourier, so an icon theme can restyle
     // it), else the bundled file (a run that is not installed has no such icon). QML cannot tell

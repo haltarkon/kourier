@@ -334,13 +334,11 @@ fn the_two_kinds_are_told_apart_and_the_first_page_names_the_other() {
 fn what_has_nothing_to_show_is_left_out() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut h = harness(&dir);
-    let mut once = media(2_000, vec![picture(2)]);
-    once.view_once = true;
     ingest(
         &mut h,
         vec![
             media(1_000, vec![picture(1)]),
-            once,
+            media(2_000, vec![picture(2)]),
             media(3_000, vec![picture(3)]),
             media(4_000, vec![picture(4)]),
             media(5_000, vec![picture(5)]),
@@ -367,6 +365,8 @@ fn what_has_nothing_to_show_is_left_out() {
     let msg = |at: i64, sql: &str| {
         c.execute(sql, [message_row(c, at)]).expect("update");
     };
+    // Marked after the fact: no ingest leaves a view-once message with a file.
+    msg(2_000, "UPDATE messages SET view_once = 1 WHERE id = ?1");
     msg(
         3_000,
         "UPDATE messages SET deleted = 'ForEveryone' WHERE id = ?1",

@@ -117,15 +117,19 @@ pub(super) fn reply_to(
 }
 
 /// The sender's copy of the quoted message: its text (WhatsApp's formatting read, no mentions: the quoted
-/// message's own context is not ours to trust), the kind, name and type of its first file.
+/// message's own context is not ours to trust), the kind, name and type of its first file. Of a view-once
+/// file only the kind and type: its caption is not kept ([`super::view_once_line`]).
 fn snapshot(quoted: Option<&wa::Message>) -> Option<QuoteSnapshot> {
-    let base = class::peel(quoted?);
+    let quoted = quoted?;
+    let base = class::peel(quoted);
+    let file = media::glimpse(base);
+    let once = file.is_some() && quoted.is_view_once();
     let text = base
         .text_content()
         .filter(|t| !t.is_empty())
         .or_else(|| base.get_caption().filter(|t| !t.is_empty()))
+        .filter(|_| !once)
         .map(|t| markup::mark_up(t, &[]).text);
-    let file = media::glimpse(base);
     Some(QuoteSnapshot {
         text,
         attachment: file.as_ref().map(|f| f.kind),

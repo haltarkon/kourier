@@ -34,7 +34,7 @@ use kourier_model::{
     SystemEvent, UserId,
 };
 use wacore::stanza::groups::{GroupNotificationAction as Action, GroupParticipantInfo};
-use wacore::types::events::{DecryptFailMode, GroupUpdate, UndecryptableMessage};
+use wacore::types::events::{DecryptFailMode, GroupUpdate, UnavailableType, UndecryptableMessage};
 use wacore_binary::Jid;
 
 use crate::groups::{Change, DESCRIPTION_CAP};
@@ -365,8 +365,10 @@ fn pairs(update: &GroupUpdate, own: &OwnIds) -> Vec<(UserId, UserId)> {
 ///
 /// - `decrypt_fail_mode == Hide`: WhatsApp marks the failures of a reaction, an edit and the other
 ///   protocol messages so: nothing is shown.
-/// - `is_unavailable` (view-once, which a companion never receives, and a few kinds of other chats): a
-///   placeholder that does not promise a resend (`resendable: false`).
+/// - A view-once message, which WhatsApp never gives a companion: not a failure of ours but the
+///   "view-once" line, marked view-once ([`map::view_once_line`]).
+/// - Any other `is_unavailable` (a few kinds of other chats): a placeholder that does not promise a resend
+///   (`resendable: false`).
 /// - A message of our own phone, a chat that is no conversation and a sender that is no person: nothing.
 pub(crate) fn undecryptable(lost: &UndecryptableMessage, now_ms: u64) -> Option<Vec<BackendEvent>> {
     if lost.decrypt_fail_mode == DecryptFailMode::Hide {
@@ -379,16 +381,23 @@ pub(crate) fn undecryptable(lost: &UndecryptableMessage, now_ms: u64) -> Option<
     let conv = map::conv_of(&source.chat)?;
     let author = map::person_of(&source.sender)?;
     let device = (source.sender.device > 0).then_some(u32::from(source.sender.device));
+    let view_once = lost.unavailable_type == UnavailableType::ViewOnce;
+    let body = if view_once {
+        map::view_once_line()
+    } else {
+        Body::Placeholder(Placeholder::Undecryptable {
+            resendable: !lost.is_unavailable,
+        })
+    };
     let mut message = IncomingMessage::new(
         conv,
         lost.info.id.as_str(),
         Sender::Remote { author, device },
-        Body::Placeholder(Placeholder::Undecryptable {
-            resendable: !lost.is_unavailable,
-        }),
+        body,
         lost.info.timestamp.timestamp_millis(),
         i64::try_from(now_ms).unwrap_or(i64::MAX),
     );
+    message.view_once = view_once;
     message.server_at = Some(lost.info.timestamp.timestamp_millis());
     valid(vec![BackendEvent::Message(message)])
 }

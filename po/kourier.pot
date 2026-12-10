@@ -1884,6 +1884,12 @@ msgstr ""
 
 #: crates/kourier-qt/qml/dialogs/ImageViewer.qml
 #, kde-format
+msgctxt "@info:tooltip"
+msgid "Play in another application (Enter)"
+msgstr ""
+
+#: crates/kourier-qt/qml/dialogs/ImageViewer.qml
+#, kde-format
 msgctxt "@action:button"
 msgid "Previous Picture"
 msgstr ""
@@ -3533,6 +3539,24 @@ msgstr ""
 #, kde-format
 msgctxt "@info"
 msgid "How a forwarded message looks in a chat of another account or network. Chats of the same account get the network's own forward."
+msgstr ""
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@option:check"
+msgid "Download videos automatically"
+msgstr ""
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@info"
+msgid "Videos up to 25 MB are downloaded as they arrive. Off: a video is downloaded when you click it."
+msgstr ""
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@info"
+msgid "Install FFmpeg to see a still frame of each video."
 msgstr ""
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml

@@ -54,6 +54,8 @@ fn text() -> Text {
 
 fn attachment() -> Attachment {
     Attachment {
+        preview: None,
+        still: Default::default(),
         id: Some(AttachmentId(4)),
         kind: AttachmentKind::Voice,
         mime: "audio/aac".into(),

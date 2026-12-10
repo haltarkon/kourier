@@ -70,6 +70,13 @@ ViewerFrame {
     // The viewer follows its message from the turn after it opened: the open itself moves panes and pointers of the
     // timeline (the layout's change), and what the viewer was handed is what it shows until the row changes.
     property bool following: true
+    // The viewer's own query may answer before that turn, and what is not followed then is not told again: it is read
+    // when the following starts (else the viewer keeps the squares it was opened with).
+    onFollowingChanged: {
+        if (root.following && root.opened && root.gallery !== "") {
+            root.refresh();
+        }
+    }
 
     Connections {
         target: App
@@ -106,6 +113,8 @@ ViewerFrame {
     readonly property real progress: root.current && root.current.progress ? root.current.progress : 0
     // Nothing to show full size yet: not downloaded, or a clip another application plays.
     readonly property bool absent: root.current !== null && !root.animated && root.url === ""
+    // The frame of a downloaded video, with Play on it (there is no player here).
+    readonly property string poster: root.video && root.mediaState === "local" && root.current.poster ? root.current.poster : ""
     // The current picture is on screen (decoded, or playing).
     // It plays: animated by its type, unless its copy turned out not to be a movie by content
     // (the type is the sender's claim). Such a picture shows as its still, as it does in the
@@ -650,6 +659,17 @@ ViewerFrame {
                 playing: root.opened
             }
         }
+
+        Image {
+            objectName: "viewerPoster"
+            anchors.fill: parent
+            visible: root.poster !== ""
+            source: root.poster
+            asynchronous: true
+            smooth: true
+            mipmap: true
+            fillMode: Image.PreserveAspectFit
+        }
     }
 
     Spinner {
@@ -669,7 +689,7 @@ ViewerFrame {
     Kirigami.PlaceholderMessage {
         anchors.centerIn: parent
         width: parent.width - Kirigami.Units.gridUnit * 8
-        visible: root.absent
+        visible: root.absent && root.poster === ""
         icon.name: root.video ? "video-x-generic" : "image-x-generic"
         text: {
             if (!root.current) {
@@ -706,6 +726,24 @@ ViewerFrame {
             text: root.mediaState === "local" ? L10n.i18nc("@action:button", "Play") : (root.mediaState === "failed" ? L10n.i18nc("@action:button", "Try Again") : L10n.i18nc("@action:button", "Download"))
             onTriggered: root.act()
         }
+    }
+
+    QQC2.RoundButton {
+        id: playButton
+        objectName: "viewerPlay"
+        visible: root.poster !== ""
+        anchors.centerIn: viewport
+        implicitWidth: Kirigami.Units.gridUnit * 4
+        implicitHeight: implicitWidth
+        focusPolicy: Qt.NoFocus
+        icon.name: "media-playback-start"
+        icon.width: Kirigami.Units.iconSizes.medium
+        icon.height: Kirigami.Units.iconSizes.medium
+        text: L10n.i18nc("@action:button", "Play")
+        display: QQC2.AbstractButton.IconOnly
+        QQC2.ToolTip.visible: hovered
+        QQC2.ToolTip.text: L10n.i18nc("@info:tooltip", "Play in another application (Enter)")
+        onClicked: root.act()
     }
 
     // Stepping through an album.

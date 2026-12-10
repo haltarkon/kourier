@@ -15,6 +15,7 @@ kourier-db.workspace = true
 kourier-blob.workspace = true
 kourier-media.workspace = true
 kourier-mesh.workspace = true
+kourier-video.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

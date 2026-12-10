@@ -22,7 +22,7 @@ use kourier_fake::{Flavor, Script, TransmitRecord};
 use kourier_media::{SampleFormat, SampleLocated, sample_image, sample_located};
 use kourier_model::{
     AccountCaps, AttachmentKind, Body, ConvKey, ConversationId, ConversationPatch, FileAlbum,
-    FileLimits, FilePacking, MessageId, OutgoingState, Text,
+    FileLimits, FilePacking, MessageId, OutgoingState, Still, Text,
 };
 use support::send::{ME, ME_PNI, d_alice, group, server_log, setup, uid};
 use support::{Env, WAIT, add_linked, eventually};
@@ -1537,4 +1537,88 @@ async fn the_plan_names_the_videos_whose_container_it_cannot_read() {
     let plan = preview(&env, a, &paths, false, false).await;
     assert_eq!(plan.unread_metadata, [true, true, false, true, false]);
     env.stop().await;
+}
+
+/// A video the user sends is shown with a frame of its own and says its size and length to the
+/// network; one sent as a file is a file. Without ffmpeg it goes as it did before.
+#[tokio::test]
+async fn a_sent_video_carries_a_frame_its_size_and_its_length() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        assert!(
+            std::env::var_os("KOURIER_REQUIRE_FFMPEG").is_none(),
+            "ffmpeg is required here"
+        );
+        return;
+    }
+    let (env, uuid) = start("files-video").await;
+    let g = conv(&env, &group());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let movie = dir.path().join("clip.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .args([
+            "color=c=blue:size=320x180:rate=10:duration=2",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&movie)
+        .status()
+        .expect("ffmpeg starts");
+    assert!(made.success());
+
+    for as_file in [false, true] {
+        env.handle
+            .send(UiCommand::SendFiles {
+                request: Default::default(),
+                as_file: vec![as_file],
+                with_location: Vec::new(),
+                conv: g,
+                paths: vec![movie.clone()].into(),
+                caption: None,
+                reply_to: None,
+            })
+            .expect("send");
+        wait_sent(&env, uuid, &group(), 1 + usize::from(as_file)).await;
+    }
+
+    let out = sent(&env, uuid, &group());
+    let carried: Vec<_> = out
+        .iter()
+        .map(|t| {
+            let OutgoingKind::Message {
+                body: Body::Media { attachments, .. },
+                ..
+            } = &t.req.kind
+            else {
+                panic!("not a media message");
+            };
+            attachments[0].clone()
+        })
+        .collect();
+    let video = &carried[0];
+    assert_eq!(video.kind, AttachmentKind::Video);
+    assert_eq!(video.dims, Some((320, 180)));
+    assert!(video.blurhash.is_some() && video.thumb.is_some());
+    assert!(
+        video
+            .duration_ms
+            .is_some_and(|d| (1_900..=2_100).contains(&d))
+    );
+    let file = &carried[1];
+    assert_eq!(file.kind, AttachmentKind::File);
+    assert!(file.dims.is_none() && file.blurhash.is_none() && file.thumb.is_none());
+
+    let timeline = env.timeline(g).await;
+    let stills: Vec<Still> = timeline
+        .iter()
+        .filter_map(|r| match &r.body {
+            Body::Media { attachments, .. } => Some(attachments[0].still),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stills, [Still::Frame, Still::None]);
 }

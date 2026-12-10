@@ -100,6 +100,7 @@ pub use shown_accounts::ShownAccounts;
 pub use source::{
     EmptySource, FinishedSend, FixtureSource, MediaAnswer, ModelAnswer, RefusedSend, ReplaceNews,
     ReturnedFile, RevisionList, RevisionRow, SelectionMarkdown, SendOutcome, SourceError, UiSource,
+    VideoDownload,
 };
 pub use time::{Calendar, FixedOffset, TimeContext};
 pub use timeline::{Block, MessageRow, ModelInfo, Receipt, RowKey, RowKind};

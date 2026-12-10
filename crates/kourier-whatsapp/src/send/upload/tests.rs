@@ -323,6 +323,42 @@ fn a_cleaned_clip_is_still_a_video_the_walk_reads() {
     assert_eq!(p.route.shape, Shape::Video);
 }
 
+/// A video message carries the core's frame of the video, made small; without a frame, or with
+/// one that does not read, it goes without. Mutant: the video's thumbnail dropped.
+#[test]
+fn a_video_carries_the_frame_the_core_took_made_small() {
+    let dirs = dirs();
+    let video = crate::send::mp4::tests::video(false);
+    let mut a = core_attachment(&dirs, AttachmentKind::Video, "video/mp4", &video);
+    let without = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert!(without.thumbnail.is_none());
+
+    let key = [0x4D; 32];
+    let rel = PathBuf::from("ab").join("core-frame-52917406");
+    let mut writer =
+        BlobWriter::create(&dirs.blobs.join(&rel), &FileKey::from_bytes(key)).expect("writer");
+    writer.write_all(&jpeg_with_exif(640, 360)).expect("write");
+    writer.finish_volatile().expect("finish");
+    a.thumb = Some(BlobRef {
+        path: rel.clone(),
+        key: BlobKey::new(key),
+    });
+    let p = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert_eq!(p.route.shape, Shape::Video);
+    let thumbnail = p.thumbnail.expect("a frame");
+    assert!(thumbnail.len() <= THUMB_MAX && !contains(&thumbnail, EXIF_MARKER));
+    let size = kourier_media::probe(&thumbnail).expect("a picture");
+    assert_eq!((size.width, size.height), (100, 56));
+
+    // A frame under another key does not read: the video still goes.
+    a.thumb = Some(BlobRef {
+        path: rel,
+        key: BlobKey::new([0; 32]),
+    });
+    let p = prepare(&dirs.blobs, &dirs.tmp, &a, false, &halt()).expect("prepared");
+    assert!(p.thumbnail.is_none());
+}
+
 /// G7 + critic H2: a picture over [`route::PICTURE_LIMIT`] is never read whole: it is streamed as a document,
 /// its bytes untouched; a GIF goes as a document too (his answer). Mutant: every picture read whole.
 #[test]

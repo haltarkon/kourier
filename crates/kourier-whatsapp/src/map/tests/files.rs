@@ -81,18 +81,86 @@ fn a_picture_that_mentions_us_in_its_caption_sets_mentions_me() {
 }
 
 #[test]
-fn a_picture_without_a_caption_has_none_and_a_view_once_picture_says_so() {
-    let mut image = picture("", |_| {});
-    image.view_once = Some(true);
+fn a_picture_without_a_caption_has_none() {
     // Nearly every message carries a secret in its context info; a picture keeps no `raw` for it.
-    let mut message = message_with(image);
+    let mut message = message_with(picture("", |_| {}));
     let mut context = wa::MessageContextInfo::default();
     context.message_secret = Some(vec![4; 32]);
     message.message_context_info = MessageField::some(context);
     let got = message_of(&map(&row_with(&message, &meta(), PEER, PEER)));
     assert!(matches!(&got.body, Body::Media { caption: None, .. }));
-    assert!(got.view_once);
+    assert!(!got.view_once);
     assert!(got.raw.is_none());
+}
+
+const ONCE_WORDS: &str = "only once words";
+
+fn view_once_picture() -> wa::Message {
+    let mut image = picture(ONCE_WORDS, |_| {});
+    image.view_once = Some(true);
+    message_with(image)
+}
+
+fn wrapped_once(inner: wa::Message) -> wa::Message {
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    let mut message = wa::Message::default();
+    message.view_once_message_v2 = MessageField::some(wrapper);
+    message
+}
+
+#[test]
+fn a_view_once_file_is_the_line_and_keeps_nothing() {
+    let mut video = wa::message::VideoMessage::default();
+    video.media_key = Some(KEY.to_vec());
+    video.view_once = Some(true);
+    let mut video_message = wa::Message::default();
+    video_message.video_message = MessageField::some(video);
+    let mut voice = wa::message::AudioMessage::default();
+    voice.media_key = Some(KEY.to_vec());
+    voice.ptt = Some(true);
+    voice.view_once = Some(true);
+    let mut voice_message = wa::Message::default();
+    voice_message.audio_message = MessageField::some(voice);
+    for (what, message) in [
+        ("a flagged picture", view_once_picture()),
+        (
+            "a wrapped picture",
+            wrapped_once(message_with(picture(ONCE_WORDS, |_| {}))),
+        ),
+        ("a video", video_message),
+        ("a voice message", voice_message),
+    ] {
+        let got = message_of(&map(&row_with(&message, &meta(), PEER, PEER)));
+        assert_eq!(got.body, crate::map::view_once_line(), "{what}");
+        assert!(got.view_once, "{what}");
+        assert!(got.raw.is_none(), "{what}");
+        let shown = serde_json::to_string(&got).expect("serialises");
+        assert!(!shown.contains(ONCE_WORDS), "{what}: {shown}");
+    }
+    // A wrapper around something that holds no file leaves it as it is.
+    let mut text = wa::Message::default();
+    text.conversation = Some("still words".into());
+    let got = message_of(&map(&row_with(&wrapped_once(text), &meta(), PEER, PEER)));
+    assert!(matches!(&got.body, Body::Text(t) if t.body == "still words"));
+    assert!(got.view_once);
+}
+
+#[test]
+fn a_quote_of_a_view_once_picture_keeps_no_caption() {
+    for quoted in [
+        view_once_picture(),
+        wrapped_once(message_with(picture(ONCE_WORDS, |_| {}))),
+    ] {
+        let reply = picture("ok", |c| {
+            c.stanza_id = Some("3EB0QUOTED2".into());
+            c.quoted_message = MessageField::some(quoted);
+        });
+        let got = message_of(&map(&row_with(&message_with(reply), &meta(), PEER, PEER)));
+        let snapshot = got.reply_to.and_then(|r| r.snapshot).expect("a snapshot");
+        assert_eq!(snapshot.text, None);
+        assert_eq!(snapshot.attachment, Some(AttachmentKind::Image));
+    }
 }
 
 #[test]

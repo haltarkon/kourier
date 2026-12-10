@@ -1,7 +1,7 @@
 //! M2b, "Save as Markdown…" below the UI: the flag `MessageActions::save_markdown` (the rule
-//! `actions::save_markdown`) on a core. WhatsApp is the one network whose view-once messages keep
-//! their media and caption (Signal maps them with none), so only the fake that PLAYS WhatsApp can
-//! prove the view-once clause. The flag says what the MESSAGE allows; the chat's verdict is Export
+//! `actions::save_markdown`) on a core. A view-once file keeps no caption (architecture §3.5); a
+//! view-once TEXT of WhatsApp is stored as it is, and the view-once clause is what refuses it.
+//! The flag says what the MESSAGE allows; the chat's verdict is Export
 //! Selected's (`ConversationDetail::export`), which the UI combines with it.
 
 use crate::support;
@@ -51,12 +51,14 @@ fn caption_is(row: &MessageRow, caption: &str) -> bool {
     matches!(&row.body, Body::Media { caption: Some(c), .. } if c.body == caption)
 }
 
-/// The WhatsApp view-once caption (critic M9): its media and caption are kept with `view_once`
-/// set, so only the clause keeps it from the flag; the same caption without the mark gets the entry.
+/// A view-once text is stored as it is, so only the clause keeps it from the flag; a caption and
+/// a text without the mark get the entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_view_once_caption_on_the_fake_playing_whatsapp_gets_no_entry() {
+async fn a_view_once_text_on_the_fake_playing_whatsapp_gets_no_entry() {
+    let mut once = remote(&d_alice(), &alice(), "1", 1, "once words");
+    once.view_once = true;
     let mut first = setup();
-    first.push(captioned(1, "once caption", true));
+    first.push(BackendEvent::Message(once));
     first.push(captioned(2, "kept caption", false));
     first.push(plain_text(3, "plain words"));
     let script = Script::new("save-markdown", vec![uid(ME)]).deliver(first);
@@ -76,10 +78,11 @@ async fn a_view_once_caption_on_the_fake_playing_whatsapp_gets_no_entry() {
         });
         let Some(conv) = conv else { return false };
         let rows = env.timeline(conv).await;
-        let ok = rows
-            .iter()
-            .any(|r| caption_is(r, "once caption") || caption_is(r, "kept caption"))
-            && rows.iter().filter(|r| r.actions.copy).count() >= 2;
+        let ok = rows.iter().any(|r| r.view_once)
+            && rows.iter().any(|r| caption_is(r, "kept caption"))
+            && rows
+                .iter()
+                .any(|r| matches!(&r.body, Body::Text(t) if t.body == "plain words"));
         *found.borrow_mut() = rows;
         ok
     })
@@ -87,9 +90,9 @@ async fn a_view_once_caption_on_the_fake_playing_whatsapp_gets_no_entry() {
     let rows = found.into_inner();
     let once = rows
         .iter()
-        .find(|r| caption_is(r, "once caption"))
+        .find(|r| r.view_once)
         .expect("the view-once row");
-    assert!(once.view_once, "the fake kept the mark");
+    assert!(matches!(&once.body, Body::Text(t) if t.body == "once words"));
     assert!(!once.actions.save_markdown, "view-once: no entry");
     let kept = rows
         .iter()

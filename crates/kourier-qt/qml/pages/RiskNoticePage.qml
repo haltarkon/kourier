@@ -36,9 +36,11 @@ Kirigami.ScrollablePage {
     title: page.view.title ?? ""
     Kirigami.ColumnView.fillWidth: true
 
+    // Back leaves the warning, a turn later: Qt 6.12 does not hand `accepted` back to the page row, which then steps one
+    // page back itself. Leaving says where to stand, so it comes after that step.
     onBackRequested: event => {
         event.accepted = true;
-        page.cancelled();
+        Qt.callLater(() => page.cancelled());
     }
 
     ColumnLayout {

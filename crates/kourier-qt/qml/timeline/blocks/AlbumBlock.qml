@@ -84,7 +84,12 @@ Item {
                 "state": item.state,
                 "progress": item.progress,
                 "placeholder": item.placeholderUrl,
-                "ask": item.ask === true
+                "ask": item.ask === true,
+                "save": item.save === true,
+                "width": item.width,
+                "height": item.height,
+                // A video's frame: the viewer has no picture of its own for one.
+                "poster": item.kind === "video" ? item.url : ""
             });
         }
         return out;

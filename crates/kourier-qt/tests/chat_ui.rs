@@ -178,6 +178,9 @@ MainWindow {
     property int groupTimerWas: 0
     property int groupPageTimerWas: 0
     property int timerPick: 0
+    // What her page's Apply was about to send (ids and seconds), for the failure line of the step after it.
+    property string timerSent: ""
+    property point restAt: Qt.point(0, 0)
     // F4 (steps `tp…`): the selector of her page applies only on Apply. The time her chat had, the number of
     // notices her timeline had, the first and the second choice (seconds), the second one's label, and her page as
     // it was before a step changed it by script.
@@ -1058,6 +1061,15 @@ MainWindow {
     }
 
     // A real click on an item.
+    // Whether `item` stands where it stood at the tick before: a click sent while a layout still moves it is lost
+    // without a word.
+    function atRest(item: var): bool {
+        const corner = item.mapToItem(null, 0, 0);
+        const rests = win.waits >= 3 && corner.x === win.restAt.x && corner.y === win.restAt.y;
+        win.restAt = Qt.point(corner.x, corner.y);
+        return rests;
+    }
+
     function clickItem(item: var): void {
         const p = item.mapToItem(null, item.width / 2, item.height / 2);
         win.clickWindow(p.x, p.y);
@@ -3021,13 +3033,23 @@ MainWindow {
             case "memberTimerApply": {
                 if (App.person.timerSecs !== win.herTimerWas) return win.fail("her combo changed her chat's timer before Apply");
                 const apply = win.shown("detailsTimerBoxApply");
-                if (!apply || apply.width <= 0) return win.later("Apply under her combo");
+                if (!apply || apply.width <= 0 || !apply.enabled || !win.atRest(apply)) return win.later("Apply under her combo, at rest");
+                const part = win.shown("detailsTimer");
+                win.timerSent = "part's chat " + part.conversation + ", her chat " + win.herChat + ", page's chat " + App.person.chat + ", picked " + win.timerPick + ", waiting " + part.pendingSecs + ", offered " + part.timers.map(t => t.secs).join("/");
+                if (part.conversation !== win.herChat) return win.fail("her combo is not bound to her chat: " + win.timerSent);
                 win.clickItem(apply);
                 win.next("memberTimerSet");
                 return;
             }
             case "memberTimerSet": {
-                if (App.person.timerSecs !== win.timerPick) return win.later("her chat's timer");
+                if (App.person.timerSecs !== win.timerPick) {
+                    // The core refused this once on each of two days: say what was sent where.
+                    if (win.waits > 500 || App.person.timerFailed) {
+                        const part = win.shown("detailsTimer");
+                        return win.fail("her chat's timer did not change: " + win.timerSent + "; now " + App.person.timerSecs + ", applying " + (part && part.applying) + ", waiting " + (part && part.hasPending) + ", her page's failure " + !!App.person.timerFailed + ", the group page's " + !!App.group.timerFailed + ", open chat " + App.timeline.conversationId);
+                    }
+                    return win.later("her chat's timer");
+                }
                 if (App.timeline.timerSecs !== win.groupTimerWas || App.group.timerSecs !== win.groupPageTimerWas) return win.fail("her combo changed the timer of the open group");
                 if (App.composer.notice !== "") return win.fail("a notice without a failure: " + App.composer.notice);
                 // F4: "Custom Time…" on her page (opened from a group that takes no custom time) is hers.
@@ -5264,6 +5286,14 @@ MainWindow {
                 if (win.viewersOpened !== win.viewersBefore + 1 || v.attachment !== win.mdFirst || v.gallery !== "group") return win.fail("the viewer: one " + (win.viewersOpened === win.viewersBefore + 1) + ", the square's picture " + (v.attachment === win.mdFirst) + ", from '" + v.gallery + "'");
                 if (v.count !== win.mdColumns) return win.later("the viewer's own query brings the whole album: " + v.count + " of " + win.mdColumns);
                 if (v.attachment !== win.mdFirst) return win.fail("the album's arrival moved the viewer off its picture");
+                // The query may answer before the viewer follows it (the turn after the open): what came meanwhile
+                // is read when the following starts. Played here: not following, only the shown picture left,
+                // following again.
+                v.following = false;
+                v.items = [v.items[v.index]];
+                v.index = 0;
+                v.following = true;
+                if (v.count !== win.mdColumns || v.attachment !== win.mdFirst) return win.fail("an answer that came before the viewer followed is lost: " + v.count + " of " + win.mdColumns);
                 // The panel closing ends the pages' places and leaves the viewer's own query alone (the section is asked
                 // for again at once: the next step needs its squares).
                 App.closeChatMedia("all");
@@ -7460,7 +7490,7 @@ MainWindow {
             case "dxClip": {
                 const d = win.shown("groupDescription");
                 const more = win.shown("groupDescriptionMore");
-                if (d.fullHeight <= 0 || !more) return win.later("the six lines and More");
+                if (d.fullHeight <= 0 || !more || !win.atRest(more)) return win.later("the six lines and More, at rest");
                 if (!d.truncated || d.expanded) return win.fail("six lines are not cut");
                 const fourth = d.edit.positionToRectangle(d.edit.getText(0, d.edit.length).indexOf("four"));
                 if (Math.abs(d.height - fourth.y) > 2 || d.height >= d.fullHeight) return win.fail("the collapsed text is " + d.height + " high: the third line ends at " + fourth.y + " of " + d.fullHeight);
@@ -7470,9 +7500,11 @@ MainWindow {
             }
             case "dxClipOpen": {
                 const d = win.shown("groupDescription");
-                if (!d.expanded || d.height !== d.fullHeight) return win.later("More shows every line");
-                if (win.shown("groupDescriptionMore").text !== "Less") return win.fail("the button does not say Less");
-                win.clickItem(win.shown("groupDescriptionMore"));
+                const less = win.shown("groupDescriptionMore");
+                if (!d.expanded || d.height !== d.fullHeight) return win.later("More shows every line: expanded " + d.expanded + ", " + d.height + " of " + d.fullHeight + ", button at " + less.mapToItem(null, 0, 0).y + ", clicked at " + win.restAt.y);
+                if (less.text !== "Less") return win.fail("the button does not say Less");
+                if (!win.atRest(less)) return win.later("Less, at rest");
+                win.clickItem(less);
                 win.next("dxClipShut");
                 return;
             }

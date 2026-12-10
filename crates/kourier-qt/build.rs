@@ -20,8 +20,9 @@ fn qml_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A KDE library the shim (`cpp/kde.cpp`, `cpp/i18n.cpp`) is compiled and linked against.
 struct KdeLibrary {
-    /// A header the shim includes, below the include root.
-    header: &'static str,
+    /// A header the shim includes, below the include root: the places it has been in, newest
+    /// first.
+    headers: &'static [&'static str],
     /// The include directories its CMake target names, below the include root.
     include_dirs: &'static [&'static str],
     /// The libraries to link (`lib<name>.so`).
@@ -35,25 +36,29 @@ struct KdeLibrary {
 /// `KF6::I18nQml`, `KF6::Crash`, and Kirigami Add-ons' `KirigamiApp`.
 const KDE_LIBRARIES: [KdeLibrary; 4] = [
     KdeLibrary {
-        header: "KF6/KCoreAddons/KAboutData",
+        headers: &["KF6/KCoreAddons/KAboutData"],
         include_dirs: &["KF6/KCoreAddons"],
         link: &["KF6CoreAddons"],
         package: "kf6-kcoreaddons-dev",
     },
     KdeLibrary {
-        header: "KF6/KI18n/KLocalizedQmlContext",
-        include_dirs: &["KF6/KI18n"],
+        // KDE Frameworks 6.32 moved the QML header into a directory of its own.
+        headers: &[
+            "KF6/KI18nQml/KLocalizedQmlContext",
+            "KF6/KI18n/KLocalizedQmlContext",
+        ],
+        include_dirs: &["KF6/KI18n", "KF6/KI18nQml"],
         link: &["KF6I18n", "KF6I18nQml"],
         package: "kf6-ki18n-dev",
     },
     KdeLibrary {
-        header: "KF6/KCrash/KCrash",
+        headers: &["KF6/KCrash/KCrash"],
         include_dirs: &["KF6/KCrash"],
         link: &["KF6Crash"],
         package: "kf6-kcrash-dev",
     },
     KdeLibrary {
-        header: "KirigamiAddons/App/KirigamiAppDefaults",
+        headers: &["KirigamiAddons/App/KirigamiAppDefaults"],
         include_dirs: &["KirigamiAddons/App"],
         link: &["KirigamiApp"],
         package: "kf6-kirigami-addons-dev",
@@ -73,9 +78,16 @@ fn kde_libraries() -> Vec<PathBuf> {
     let mut missing = Vec::new();
     let mut dirs = Vec::new();
     for library in &KDE_LIBRARIES {
-        let header = root.join(library.header);
+        let found = library
+            .headers
+            .iter()
+            .map(|h| root.join(h))
+            .find(|h| h.is_file());
+        let header = found
+            .clone()
+            .unwrap_or_else(|| root.join(library.headers[0]));
         println!("cargo::rerun-if-changed={}", header.display());
-        if !header.is_file() {
+        if found.is_none() {
             missing.push(format!(
                 "  {} (package {})",
                 header.display(),

@@ -216,6 +216,7 @@ fn image_variant(i: &ImageBlock) -> QVariant {
         ("url", s(&i.url)),
         ("fullUrl", s(&i.full_url)),
         ("placeholderUrl", s(&i.placeholder_url)),
+        ("senderFrame", QVariant::from(&i.sender_frame)),
         ("animated", QVariant::from(&i.animated)),
         ("media", QVariant::from(&i.media)),
         ("width", QVariant::from(&i.width)),
@@ -293,6 +294,7 @@ pub fn viewer_items(row: &MessageRow) -> QVariant {
                         QVariant::from(&i.attachment.map_or(0, |a| a.0)),
                     ),
                     ("url", s(&i.full_url)),
+                    ("poster", poster(i.kind, &i.url)),
                     ("animated", QVariant::from(&(i.animated && local))),
                     ("media", QVariant::from(&i.media)),
                     ("kind", s(&format!("{:?}", i.kind).to_ascii_lowercase())),
@@ -319,6 +321,16 @@ pub fn no_viewer_items() -> QVariant {
     list(std::iter::empty())
 }
 
+/// What the viewer shows of a video it cannot draw: the frame of the bubble (empty for a
+/// picture, and for a video without a frame).
+fn poster(kind: kourier_model::AttachmentKind, url: &str) -> QVariant {
+    s(if kind == kourier_model::AttachmentKind::Video {
+        url
+    } else {
+        ""
+    })
+}
+
 /// What the picture viewer steps through for one message of a GALLERY slot: every picture of the
 /// message the slot holds, in the slot's order, each with `attachment`, `url` (full size; empty
 /// while it is not downloaded), `animated`, `media`, `kind`, `state`, `progress`, `placeholder`,
@@ -333,6 +345,7 @@ pub fn gallery_viewer_items(
         map(vec![
             ("attachment", QVariant::from(&r.attachment.0)),
             ("url", s(&r.full_url)),
+            ("poster", poster(r.kind, &r.url)),
             ("animated", QVariant::from(&(r.animated && local))),
             ("media", QVariant::from(&r.media)),
             ("kind", s(kourier_viewmodel::media::kind_name(r.kind))),

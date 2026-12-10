@@ -166,6 +166,35 @@ async fn settle_incoming(env: &Env) {
     .await;
 }
 
+/// "Download videos automatically": off until chosen; then a video that arrives is fetched like
+/// a picture, under the same limits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn videos_are_downloaded_as_they_arrive_only_when_chosen() {
+    use AttachmentState::*;
+    let mut env = Env::new(Flavor::SignalLike, incoming_script()).await;
+    let chosen = |data| match data {
+        QueryData::VideoDownload { on, .. } => on,
+        other => panic!("{other:?}"),
+    };
+    let before = env.handle.query(Query::VideoDownload).await.expect("query");
+    assert!(!chosen(before), "off by default");
+    env.handle
+        .send(UiCommand::SetVideoDownload { on: true })
+        .expect("send");
+    let after = env.handle.query(Query::VideoDownload).await.expect("query");
+    assert!(chosen(after));
+    let account = add_linked(&mut env).await;
+    env.handle.send(UiCommand::UiReady).expect("send");
+    env.wait_finished(account).await;
+    wait_rows(&env, "the video, unasked", |r| {
+        r.len() == 6
+            && matches!(r[4], (_, Local, true, _, true))
+            // The file above the receive limit stays refused.
+            && matches!(r[3], (_, Failed { retryable: false }, false, false, _))
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incoming_attachments_follow_the_policy_and_reach_the_ui_through_media_handles() {
     let mut env = Env::new(Flavor::SignalLike, incoming_script()).await;

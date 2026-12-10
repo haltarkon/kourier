@@ -109,6 +109,15 @@ pub enum SaveFailure {
     Other,
 }
 
+/// The choice about videos on the settings page ([`UiSource::video_download`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoDownload {
+    /// Videos are downloaded as they arrive.
+    pub on: bool,
+    /// This computer can make still frames of videos (FFmpeg is installed).
+    pub frames: bool,
+}
+
 /// What "Save as Markdown…" writes, read from the open timeline when the dialog is accepted
 /// ([`UiSource::markdown_job`]): the message's text as it is NOW and the names of the people it
 /// mentions only, so the worker thread that writes holds no borrow of the source.
@@ -533,6 +542,18 @@ pub trait UiSource {
     /// [`Self::quiet_notices`] reads what it was again ([`Changes::settings`]) and a notice
     /// says so. `false`: the command did not leave (the core has stopped), or no core.
     fn set_quiet_notices(&mut self, _shown: bool) -> bool {
+        false
+    }
+    /// Whether videos are downloaded as they arrive, and whether this computer can make their
+    /// still frames. `None` until the core has said ([`Self::load_settings`]) and for a source
+    /// without the setting.
+    fn video_download(&self) -> Option<VideoDownload> {
+        None
+    }
+    /// Chooses that. It holds at once and is stored by the core; if it cannot be stored,
+    /// [`Self::video_download`] reads what it was again ([`Changes::settings`]) and a notice
+    /// says so. `false`: the command did not leave, or the core has not said yet.
+    fn set_video_download(&mut self, _on: bool) -> bool {
         false
     }
     /// Asks the core for the saved RegExp filters ([`Self::filter_rows`]); the answer comes with

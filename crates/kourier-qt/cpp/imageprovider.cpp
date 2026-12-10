@@ -348,12 +348,16 @@ public:
     {
         m_pool.setMaxThreadCount(kWorkers);
         m_pool.setObjectName(QStringLiteral("kourier-media"));
+        m_slow.setMaxThreadCount(1);
+        m_slow.setObjectName(QStringLiteral("kourier-video"));
     }
 
     ~Provider() override
     {
         m_pool.clear();
+        m_slow.clear();
         m_pool.waitForDone();
+        m_slow.waitForDone();
     }
 
     QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requestedSize) override
@@ -368,7 +372,11 @@ public:
             g_requestLog.push_back(id + QLatin1Char(' ') + QString::number(requestedSize.width()) + QLatin1Char('x')
                 + QString::number(requestedSize.height()));
         }
-        m_pool.start([job, utf8, requestedSize, reader]() {
+        // A video's moving preview takes seconds, and a frame of a file to send runs ffmpeg:
+        // one at a time, on a worker of their own, so they never keep a picture waiting. One
+        // that is no longer wanted when its turn comes is dropped (the check below).
+        QThreadPool& pool = utf8.startsWith("strip/") || utf8.startsWith("clip/") ? m_slow : m_pool;
+        pool.start([job, utf8, requestedSize, reader]() {
             // Counted down on every way out, after `finished` was announced.
             const auto done = qScopeGuard([&job] {
                 g_pending.fetch_sub(1, std::memory_order_seq_cst);
@@ -412,6 +420,7 @@ public:
 private:
     MediaReader m_reader;
     QThreadPool m_pool;
+    QThreadPool m_slow;
 };
 
 } // namespace

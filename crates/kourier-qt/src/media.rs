@@ -144,6 +144,7 @@ mod tests {
     impl MediaStore for Fake {
         fn entry(&self, attachment: AttachmentId) -> Result<Option<MediaEntry>, ReadError> {
             Ok((attachment == AttachmentId(1)).then(|| MediaEntry {
+                preview: None,
                 attachment,
                 account: AccountId(1),
                 kind: AttachmentKind::Image,

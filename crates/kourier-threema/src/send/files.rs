@@ -281,6 +281,8 @@ mod tests {
 
     fn attachment(kind: AttachmentKind, local: Option<BlobRef>) -> Attachment {
         Attachment {
+            preview: None,
+            still: Default::default(),
             id: None,
             kind,
             mime: "image/jpeg".to_owned(),

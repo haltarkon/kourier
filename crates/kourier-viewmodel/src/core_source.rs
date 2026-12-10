@@ -54,7 +54,7 @@ use crate::roaming::{self, AccountFacts, ChatOffer, ChatTold};
 use crate::source::{
     EditTarget, FinishedSend, GroupUpdate, MediaAnswer, ModelAnswer, PersonUpdate, RefusedSend,
     ReplaceNews, ReturnedFile, RevisionList, RevisionRow, SaveAnswer, SaveFailure, SaveOutcome,
-    SendOutcome, SourceError, UiSource,
+    SendOutcome, SourceError, UiSource, VideoDownload,
 };
 use crate::time::{Calendar, TimeContext};
 use crate::timeline::{
@@ -101,6 +101,9 @@ pub const MODEL_MARKDOWN: u32 = 24;
 /// Query model id of the read that settles whether a message of another chat still uploads
 /// ([`CoreSource::uploading`]).
 pub const MODEL_UPLOADING: u32 = 25;
+/// Query model id of the choice about videos (a core setting of the settings page, with a
+/// tracker of its own).
+pub const MODEL_VIDEO: u32 = 26;
 /// Query model id of the saved RegExp filters (after `MODEL_SEARCH` 20).
 pub const MODEL_FILTERS: u32 = 21;
 pub use media_slots::MODEL_CHAT_MEDIA;
@@ -136,6 +139,7 @@ const _: () = {
         MODEL_FORWARD,
         MODEL_MARKDOWN,
         MODEL_UPLOADING,
+        MODEL_VIDEO,
     ];
     let mut i = 0;
     while i < ids.len() {
@@ -266,7 +270,7 @@ pub struct Changes {
     /// A gallery slot's rows changed ([`UiSource::take_chat_media`]).
     pub chat_media: bool,
     /// A setting the core keeps became known or changed ([`UiSource::expiry_policy`],
-    /// [`UiSource::quiet_notices`]).
+    /// [`UiSource::quiet_notices`], [`UiSource::video_download`]).
     pub settings: bool,
     /// The saved filters became known or changed, or a save was refused
     /// ([`UiSource::filter_rows`], [`UiSource::take_filter_refusal`]).
@@ -893,6 +897,9 @@ pub struct CoreSource {
     /// Whether quiet notices count for the conversation list, as the core holds it (`true`:
     /// shown); `None` until its first answer.
     quiet: Option<bool>,
+    video_q: QueryTracker,
+    /// The choice about videos, as the core holds it; `None` until its first answer.
+    video: Option<VideoDownload>,
     filters_q: QueryTracker,
     /// The saved filters as the core holds them (every stored row, and the compiled set R3
     /// matches rows with); `None` until the first answer.
@@ -1321,6 +1328,8 @@ impl CoreSource {
             expiry: None,
             quiet_q: QueryTracker::new(MODEL_QUIET),
             quiet: None,
+            video_q: QueryTracker::new(MODEL_VIDEO),
+            video: None,
             filters_q: QueryTracker::new(MODEL_FILTERS),
             filter_list: None,
             filter_refusal: None,
@@ -1460,6 +1469,12 @@ impl CoreSource {
     fn request_settings(&mut self) {
         self.request_expiry();
         self.request_quiet();
+        self.request_video();
+    }
+
+    fn request_video(&mut self) {
+        let t = self.video_q.request();
+        self.query(t, || Query::VideoDownload);
     }
 
     /// Asks the core which option holds for disappearing messages while the clock is
@@ -2070,6 +2085,22 @@ impl CoreSource {
                 }
                 let t = self.quiet_q.follow_up();
                 self.query(t, || Query::QuietNotices);
+            }
+            MODEL_VIDEO => {
+                if self.video_q.complete(token) == Completion::Apply
+                    && let Ok(QueryData::VideoDownload { on, frames }) = result
+                {
+                    let answer = VideoDownload {
+                        on: *on,
+                        frames: *frames,
+                    };
+                    if self.video != Some(answer) {
+                        self.video = Some(answer);
+                        ch.settings = true;
+                    }
+                }
+                let t = self.video_q.follow_up();
+                self.query(t, || Query::VideoDownload);
             }
             MODEL_FILTERS => {
                 if self.filters_q.complete(token) == Completion::Apply
@@ -3396,6 +3427,13 @@ impl CoreSource {
             "SetQuietNotices" => {
                 self.quiet_q.reset();
                 self.request_quiet();
+                self.notice_change(
+                    trc("@info:status", "The setting could not be saved.").into_owned(),
+                )
+            }
+            "SetVideoDownload" => {
+                self.video_q.reset();
+                self.request_video();
                 self.notice_change(
                     trc("@info:status", "The setting could not be saved.").into_owned(),
                 )
@@ -5637,6 +5675,11 @@ fn quote_block(
             let s = preview::deleted_quote();
             (s.text, s.icon, true)
         }
+        // The core gives no words of a view-once original: the quote names what it was.
+        _ if reply.view_once => {
+            let s = preview::unsupported_label("view-once");
+            (s.text, s.icon, true)
+        }
         (Some(text), kind, _) => (text, kind.map(|k| k.icon).unwrap_or_default(), false),
         (None, Some(kind), _) => match (reply.attachment, file) {
             (Some(AttachmentKind::File | AttachmentKind::Audio), Some(name)) => {
@@ -6392,6 +6435,27 @@ impl UiSource for CoreSource {
 
     fn quiet_notices(&self) -> Option<bool> {
         self.quiet
+    }
+
+    fn video_download(&self) -> Option<VideoDownload> {
+        self.video
+    }
+
+    fn set_video_download(&mut self, on: bool) -> bool {
+        let Some(held) = self.video else {
+            return false;
+        };
+        if held.on == on {
+            return true;
+        }
+        if !self.send(UiCommand::SetVideoDownload { on }) {
+            return false;
+        }
+        // Shown at once; the answer to the query behind the command confirms it.
+        self.video = Some(VideoDownload { on, ..held });
+        self.video_q.reset();
+        self.request_video();
+        true
     }
 
     fn load_filters(&mut self) {

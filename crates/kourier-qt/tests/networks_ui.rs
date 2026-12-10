@@ -342,6 +342,21 @@ MainWindow {
             if (win.pageStack.lastItem !== win.welcomePage) return win.later("the welcome page again");
             if (App.abandonQuestion() !== undefined) return win.fail("Cancel left a login");
             win.welcomePage.linkNetwork("WhatsApp");
+            win.next("risk backed");
+            return;
+        // Back goes one page back from the warning, not two. (The window's Back key and the toolbar's arrow both end in
+        // the page row's `goBack`.)
+        case "risk backed": {
+            const page = win.riskPage;
+            if (page === null || win.pageStack.lastItem !== page || !page.cancelButton.enabled) return win.later("the warning page, for Back");
+            win.pageStack.goBack();
+            win.next("risk left");
+            return;
+        }
+        case "risk left":
+            if (win.pageStack.lastItem !== win.welcomePage) return win.later("Back to the welcome page");
+            if (win.pageStack.currentItem !== win.welcomePage) return win.fail("Back went past the welcome page, to page " + win.pageStack.currentIndex);
+            win.welcomePage.linkNetwork("WhatsApp");
             win.next("risk again");
             return;
         case "ticked": {

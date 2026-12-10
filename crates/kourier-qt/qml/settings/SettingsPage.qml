@@ -51,6 +51,18 @@ FormCard.FormCardPage {
         }
     ]
 
+    // Kirigami Add-ons' switch and radio rows (1.16) draw a toggle inside the row and give it neither a name nor
+    // `Accessible.ignored`: a screen reader met a second, nameless toggle inside the named row. The row is what it
+    // presses and what has the keyboard, so the inner one is named after it and left out.
+    component SwitchRow: FormCard.FormSwitchDelegate {
+        id: switchRow
+        Component.onCompleted: Style.quietToggle(switchRow)
+    }
+    component RadioRow: FormCard.FormRadioDelegate {
+        id: radioRow
+        Component.onCompleted: Style.quietToggle(radioRow)
+    }
+
     // A group of settings: Kirigami Add-ons' card, and in a high-contrast scheme a solid frame
     // over it (the card's own border is a faint mix of its background and text, and in a dark
     // scheme it is the background itself). The frame follows the card's own width, so that a
@@ -236,7 +248,7 @@ FormCard.FormCardPage {
         title: L10n.i18nc("@title:group", "General")
     }
     Card {
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             text: L10n.i18nc("@option:check", "Show in system tray")
             // trayStatus: -1 not known yet, 0 no tray, 1 shown.
             description: !App.settings.tray ? L10n.i18nc("@info", "Closing the window quits Kourier.") : (App.trayStatus === 0 ? L10n.i18nc("@info", "No system tray was found: closing the window quits Kourier.") : L10n.i18nc("@info", "Closing the window keeps Kourier running in the tray."))
@@ -244,14 +256,14 @@ FormCard.FormCardPage {
             onToggled: App.settings.tray = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             text: L10n.i18nc("@option:check", "Start with the system")
             description: L10n.i18nc("@info", "Kourier starts when you log in.")
             checked: App.settings.autostart
             onToggled: App.settings.autostart = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             text: L10n.i18nc("@option:check", "Start hidden in the tray")
             // Off for a reason the user can change: the description says which.
             description: enabled ? L10n.i18nc("@info", "At login, only the tray icon appears; messages still arrive and notify.") : (!App.settings.tray && !App.settings.autostart ? L10n.i18nc("@info", "Needs “Show in system tray” and “Start with the system”.") : (!App.settings.tray ? L10n.i18nc("@info", "Needs “Show in system tray”.") : L10n.i18nc("@info", "Needs “Start with the system”.")))
@@ -260,13 +272,13 @@ FormCard.FormCardPage {
             onToggled: App.settings.startHidden = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             text: L10n.i18nc("@option:check", "Compact conversation list")
             checked: App.settings.compact
             onToggled: App.settings.compact = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "blend-accounts"
             text: L10n.i18nc("@option:check", "Show chats of several accounts together")
             description: L10n.i18nc("@info", "Shift+click or Ctrl+click an account in the side panel to add it to the list.")
@@ -274,7 +286,7 @@ FormCard.FormCardPage {
             onToggled: App.settings.blendAccounts = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "drafts-on-top"
             text: L10n.i18nc("@option:check", "Move chats with a draft to the top")
             description: L10n.i18nc("@info", "A chat you leave with an unsent message moves up in the list until you send or clear it, or a newer message arrives.")
@@ -282,7 +294,7 @@ FormCard.FormCardPage {
             onToggled: App.settings.draftsOnTop = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "show-account-tags"
             text: L10n.i18nc("@option:check", "Show account tags in the chat list")
             description: L10n.i18nc("@info", "Right-click an account in the side panel to give it a short tag. Off: no chat names its account.")
@@ -290,7 +302,7 @@ FormCard.FormCardPage {
             onToggled: App.settings.showAccountTags = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "quiet-notices"
             text: L10n.i18nc("@option:check", "Show minor notices in the conversation list")
             description: L10n.i18nc("@info", "Safety number changes, refreshed sessions, changed phone numbers and accepted message requests. They always stay in the chat itself.")
@@ -404,7 +416,7 @@ FormCard.FormCardPage {
             onActivated: index => page.askSideEdge(index === 1)
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "tint-rows"
             text: L10n.i18nc("@option:check", "Tint chats with their account's color")
             description: L10n.i18nc("@info", "Right-click an account in the side panel to choose its color.")
@@ -412,7 +424,7 @@ FormCard.FormCardPage {
             onToggled: App.settings.tintRows = checked
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SwitchRow {
             objectName: "chat-wallpaper"
             text: L10n.i18nc("@option:check", "Drawings behind messages")
             description: L10n.i18nc("@info", "A faint pattern in the color of the chat's account.")
@@ -701,6 +713,23 @@ FormCard.FormCardPage {
             currentIndex: App.settings.forwardLook
             onActivated: index => App.settings.forwardLook = index
         }
+        FormCard.FormDelegateSeparator {}
+        SwitchRow {
+            objectName: "video-download"
+            text: L10n.i18nc("@option:check", "Download videos automatically")
+            description: {
+                const when = L10n.i18nc("@info", "Videos up to 25 MB are downloaded as they arrive. Off: a video is downloaded when you click it.");
+                return App.settings.videoFrames ? when : when + " " + L10n.i18nc("@info", "Install FFmpeg to see a still frame of each video.");
+            }
+            // Nothing to switch before the core has said what holds.
+            enabled: App.settings.videoDownload !== ""
+            checked: App.settings.videoDownload === "on"
+            // Applied at once. The mark follows what the core holds, not the click.
+            onToggled: {
+                App.settings.videoDownload = checked ? "on" : "off";
+                checked = Qt.binding(() => App.settings.videoDownload === "on");
+            }
+        }
     }
 
     FormCard.FormHeader {
@@ -752,7 +781,7 @@ FormCard.FormCardPage {
         }
         Repeater {
             model: page.expiryOptions
-            delegate: FormCard.FormRadioDelegate {
+            delegate: RadioRow {
                 id: option
 
                 required property var modelData
@@ -788,7 +817,7 @@ FormCard.FormCardPage {
 
         Repeater {
             model: page.switchNetworks
-            delegate: FormCard.FormSwitchDelegate {
+            delegate: SwitchRow {
                 id: networkSwitch
 
                 required property var modelData
@@ -909,7 +938,7 @@ FormCard.FormCardPage {
             FormCard.FormDelegateSeparator {
                 visible: accountCard.modelData.roaming !== ""
             }
-            FormCard.FormSwitchDelegate {
+            SwitchRow {
                 id: roamingRow
                 visible: accountCard.modelData.roaming !== ""
                 objectName: "roaming-" + accountCard.account

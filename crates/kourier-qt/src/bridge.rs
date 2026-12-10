@@ -3169,6 +3169,8 @@ pub mod qobject {
         #[qproperty(i32, forward_look, READ, WRITE = set_forward_look_pref, NOTIFY = changed)]
         #[qproperty(QString, expiry_policy, READ, WRITE = set_expiry_policy_pref, NOTIFY = changed)]
         #[qproperty(QString, quiet_notices, READ, WRITE = set_quiet_notices_pref, NOTIFY = changed)]
+        #[qproperty(QString, video_download, READ, WRITE = set_video_download_pref, NOTIFY = changed)]
+        #[qproperty(bool, video_frames, READ, NOTIFY = changed)]
         #[qproperty(QStringList, networks_on, READ, NOTIFY = changed)]
         #[qproperty(QString, model_colour, READ, WRITE = set_model_colour_pref, NOTIFY = changed)]
         #[qproperty(QString, model_box, READ, WRITE = set_model_box_pref, NOTIFY = changed)]
@@ -3199,6 +3201,10 @@ pub mod qobject {
         /// default: the list shows the last real message) or `show` (empty until the core
         /// has said).
         fn set_quiet_notices_pref(self: Pin<&mut SettingsController>, value: &QString);
+
+        /// Whether videos are downloaded as they arrive: `off` (the default) or `on` (empty
+        /// until the core has said).
+        fn set_video_download_pref(self: Pin<&mut SettingsController>, value: &QString);
 
         /// A preference changed.
         #[qsignal]

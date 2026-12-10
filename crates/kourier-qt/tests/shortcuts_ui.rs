@@ -21,6 +21,9 @@
 //!   leaves the other chats alone;
 //! - every button and every text field that is on screen has an accessible name (its text, or
 //!   `Accessible.name`).
+//!
+//! A second run of the same binary under the KDE platform theme presses the keys whose standard form the theme
+//! defines (find, the settings, close, quit): there a key can end up listed twice in one `Shortcut`.
 
 mod support;
 
@@ -45,6 +48,11 @@ MainWindow {
     property int waits: 0
     property var ev: null
     property bool quitSeen: false
+    property var kdeModal: null
+    // The second run, under the KDE platform theme.
+    readonly property bool kdeRun: KDE_RUN
+    // The theme's own Quit key: empty without a platform theme, where the KDE run would prove nothing.
+    Shortcut { id: themeQuit; sequences: [StandardKey.Quit]; enabled: false }
     property real first: 0
     property real second: 0
     // The open chat before a letter was typed into the search field, and when it was typed.
@@ -164,7 +172,59 @@ MainWindow {
             win.ev = Qt.createQmlObject("import QtTest\nTestEvent {}", win.contentItem, "shortcuts_ui_events.qml");
             win.first = App.conversationAt(0);
             win.second = App.conversationAt(1);
-            win.next("find");
+            win.next(win.kdeRun ? "kde-keys" : "find");
+            return;
+        // The KDE platform theme makes the standard keys real (Quit is Ctrl+Q, Find Ctrl+F, Preferences Ctrl+Shift+,), so
+        // a Shortcut that lists a literal beside its standard key may hold one key twice. Qt calls that ambiguous, and
+        // `onActivated` alone never hears it.
+        case "kde-keys": {
+            if (themeQuit.nativeText === "") return win.fail("no KDE platform theme: this run proves nothing");
+            const search = win.searchField();
+            if (!search) return win.later("the search field");
+            for (const k of [Qt.Key_K, Qt.Key_F]) {
+                win.contentItem.forceActiveFocus();
+                win.key(k, Qt.ControlModifier);
+                if (!search.activeFocus) return win.fail((k === Qt.Key_K ? "Ctrl+K" : "Ctrl+F") + " does not focus the search field");
+            }
+            win.contentItem.forceActiveFocus();
+            win.key(Qt.Key_Comma, Qt.ControlModifier);
+            win.next("kde-settings");
+            return;
+        }
+        case "kde-settings":
+            if (!win.settingsOpen) return win.later("Ctrl+, opens the settings");
+            win.key(Qt.Key_W, Qt.ControlModifier);
+            win.next("kde-closed");
+            return;
+        case "kde-closed":
+            if (win.settingsOpen) return win.later("Ctrl+W closes the settings tab");
+            win.key(Qt.Key_Comma, Qt.ControlModifier | Qt.ShiftModifier);
+            win.next("kde-standard");
+            return;
+        case "kde-standard":
+            if (!win.settingsOpen) return win.later("Ctrl+Shift+, opens the settings");
+            if (win.quitSeen) return win.fail("quit before Ctrl+Q");
+            // With the tray on, a CLOSE of the window only hides it: Ctrl+Q must quit all the same.
+            win.trayAvailable = true;
+            win.next("kde-quit");
+            return;
+        // Every press, not one of several: a key registered more than once is handed to its owners in turn.
+        case "kde-quit":
+            for (let i = 1; i <= 4; ++i) {
+                win.quitSeen = false;
+                win.key(Qt.Key_Q, Qt.ControlModifier);
+                if (!win.quitSeen) return win.fail("Ctrl+Q did not quit on press " + i + (win.visible ? "" : " (it hid the window)"));
+            }
+            win.quitSeen = false;
+            win.kdeModal = Qt.createQmlObject("import QtQuick.Controls\nPopup { modal: true; focus: true; width: 100; height: 100 }",
+                                              win.contentItem, "shortcuts_ui_modal.qml");
+            win.kdeModal.open();
+            win.next("kde-modal");
+            return;
+        case "kde-modal":
+            if (!win.kdeModal.opened) return win.later("a modal popup");
+            win.key(Qt.Key_Q, Qt.ControlModifier);
+            win.next("quit");
             return;
         case "find": {
             // Ctrl+K: the keyboard is in the search field.
@@ -511,7 +571,8 @@ MainWindow {
         }
         case "quit":
             if (!win.quitSeen) return win.later("Ctrl+Q asks to quit");
-            Qt.exit(0);
+            // Not 0: that is what the app ends with when its window closes by itself, which proves nothing.
+            Qt.exit(SCRIPT_ENDED);
             return;
         }
     }
@@ -524,8 +585,40 @@ MainWindow {
 }
 "##;
 
+/// The exit code of a script that reached its last step (`SCRIPT_ENDED` in it).
+const SCRIPT_ENDED: i32 = 3;
+const KDE_RUN: &str = "KOURIER_SHORTCUTS_UI_KDE";
+
+/// The same binary again under KDE's platform theme and widget style, with a home of its own.
+fn passes_under_kde() -> bool {
+    let home = std::env::temp_dir().join(format!("shortcuts-ui-{}", std::process::id()));
+    for dir in ["config", "data", "cache", "state"] {
+        std::fs::create_dir_all(home.join(dir)).expect("a private directory");
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .env(KDE_RUN, "1")
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("QT_QPA_PLATFORMTHEME", "kde")
+        .env("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop")
+        .output()
+        .expect("run under the KDE theme");
+    let said = String::from_utf8_lossy(&out.stderr);
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    eprint!("{said}");
+    let errors = support::script_errors(&said);
+    for line in &errors {
+        println!("    script error: {line}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    out.status.success() && errors.is_empty()
+}
+
 fn main() {
     support::answer_list("shortcuts_ui");
+    let kde = std::env::var_os(KDE_RUN).is_some();
     // This test shows a window: always offscreen, whatever the session's platform is.
     // SAFETY: single-threaded test binary, before the app and Qt start.
     unsafe { std::env::set_var("QT_QPA_PLATFORM", "offscreen") };
@@ -553,14 +646,19 @@ fn main() {
     if let Some(mut engine) = engine.as_mut() {
         kourier_qt::install_image_provider(engine.as_mut());
         engine.load_data(
-            &QByteArray::from(SCRIPT),
+            &QByteArray::from(
+                SCRIPT
+                    .replace("KDE_RUN", if kde { "true" } else { "false" })
+                    .replace("SCRIPT_ENDED", &SCRIPT_ENDED.to_string())
+                    .as_str(),
+            ),
             &QUrl::from("qrc:/qt/qml/app/kourier/qml/shortcuts_ui_test.qml"),
         );
     }
     let code = qt.as_mut().map_or(1, |q| q.exec());
     drop(engine);
     kourier_qt::media::set_store(None);
-    if code != 0 {
+    if code != SCRIPT_ENDED {
         println!(
             "test the keyboard shortcuts ... FAILED (exit {code})\n\ntest result: FAILED. 0 passed; 1 failed"
         );
@@ -568,5 +666,11 @@ fn main() {
     }
 
     app.shutdown();
+    if !kde && !passes_under_kde() {
+        println!(
+            "test the keyboard shortcuts under the KDE theme ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed"
+        );
+        std::process::exit(1);
+    }
     println!("test the keyboard shortcuts ... ok\n\ntest result: ok. 1 passed; 0 failed");
 }

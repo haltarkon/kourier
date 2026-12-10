@@ -147,11 +147,6 @@ Kirigami.Page {
     function goBack(): bool {
         return page.panelOpen && (page.details?.goBack() ?? false);
     }
-    onBackRequested: event => {
-        if (page.goBack()) {
-            event.accepted = true;
-        }
-    }
 
     // The disappearing-message menu, below the header at the page's trailing edge.
     function openTimerMenu(): void {

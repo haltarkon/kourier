@@ -1719,6 +1719,9 @@ pub struct SettingsRust {
     /// Whether quiet notices count for the conversation list: the core's name of the choice
     /// (`hide`, `show`); empty until the core has said.
     pub(crate) quiet_notices: QString,
+    pub(crate) video_download: QString,
+    /// Still frames of videos can be made here (true until the core says otherwise).
+    pub(crate) video_frames: bool,
     /// The experimental networks the person turned on (the preference; a change takes effect
     /// when Kourier starts again).
     pub(crate) networks_on: QStringList,
@@ -1761,6 +1764,8 @@ impl SettingsRust {
             forward_look: prefs.forward_look.index(),
             expiry_policy: QString::default(),
             quiet_notices: QString::default(),
+            video_download: QString::default(),
+            video_frames: true,
             networks_on: names_list(&prefs.networks_on),
             model_colour: QString::from(prefs.model_colour.as_str()),
             // A row id the table no longer has reads as none.
@@ -2085,6 +2090,48 @@ impl qobject::SettingsController {
         }
         self.as_mut().rust_mut().quiet_notices = value.clone();
         self.as_mut().changed();
+    }
+
+    /// `videoDownload`: `on` or `off`. It holds at once and the core stores it.
+    pub fn set_video_download_pref(mut self: Pin<&mut Self>, value: &QString) {
+        if *value == self.video_download {
+            return;
+        }
+        let on = match value.to_string().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => {
+                self.changed();
+                return;
+            }
+        };
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        if !shared.borrow_mut().source.set_video_download(on) {
+            self.changed();
+            return;
+        }
+        self.as_mut().rust_mut().video_download = value.clone();
+        self.as_mut().changed();
+    }
+
+    /// What the core says of videos (its answer, or its word after a change failed).
+    pub(crate) fn show_video_download(
+        mut self: Pin<&mut Self>,
+        held: Option<kourier_viewmodel::VideoDownload>,
+    ) {
+        let name = QString::from(match held.map(|h| h.on) {
+            None => "",
+            Some(true) => "on",
+            Some(false) => "off",
+        });
+        let frames = held.is_none_or(|h| h.frames);
+        if self.video_download != name || self.video_frames != frames {
+            self.as_mut().rust_mut().video_download = name;
+            self.as_mut().rust_mut().video_frames = frames;
+            self.changed();
+        }
     }
 
     /// What the core says the choice is (its answer, or its word after a change failed).

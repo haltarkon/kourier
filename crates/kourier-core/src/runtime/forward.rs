@@ -737,6 +737,7 @@ fn copy_all(
                 file_name: a.file_name.clone(),
                 dims: if as_file { None } else { a.dims },
                 blurhash: if as_file { None } else { a.blurhash.clone() },
+                duration_ms: if as_file { None } else { a.duration_ms },
                 file,
                 thumb,
                 remote: if keep_remote && !as_file {

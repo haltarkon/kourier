@@ -92,19 +92,26 @@ Kirigami.Page {
     onWidthChanged: bench.reportArea()
     onHeightChanged: bench.reportArea()
     Component.onCompleted: bench.reportArea()
-    // Back (Alt+Left) is the focused chat's while its details panel is open.
-    onBackRequested: event => {
+    // Back (Alt+Left) closes what the focused group shows over its chat: Settings' About, a viewer, the details page.
+    // False: there was nothing to close, and Back is the page row's (the chat list).
+    function takeBack(): bool {
         const view = bench.focusedGroup();
-        if (view !== null && view.settingsShown && bench.settingsPage?.about) {
-            bench.settingsPage.closeAbout();
-            event.accepted = true;
-        } else if (view !== null && view.viewerShown && bench.viewerTab !== null) {
-            bench.viewerTab.back();
-            event.accepted = true;
-        } else if (view !== null && view.page.panelOpen) {
-            view.page.backRequested(event);
+        if (view === null) {
+            return false;
         }
+        if (view.settingsShown && bench.settingsPage?.about) {
+            bench.settingsPage.closeAbout();
+            return true;
+        }
+        if (view.viewerShown && bench.viewerTab !== null) {
+            bench.viewerTab.back();
+            return true;
+        }
+        return view.page.goBack();
     }
+    // For a caller of the page row's `goBack`. The window's own Back shortcut asks `takeBack` first: on Qt 6.12 a
+    // signal handler gets a copy of the row's event object, so the row never hears this answer.
+    onBackRequested: event => event.accepted = bench.takeBack()
 
     background: Rectangle {
         color: Kirigami.Theme.backgroundColor

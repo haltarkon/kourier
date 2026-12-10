@@ -2917,13 +2917,19 @@ impl qobject::App {
             self.as_mut().open_conversation(into.0);
         }
         if ch.settings {
-            let (policy, quiet) = {
+            let (policy, quiet, video) = {
                 let shared = shared.borrow();
-                (shared.source.expiry_policy(), shared.source.quiet_notices())
+                let source = &shared.source;
+                (
+                    source.expiry_policy(),
+                    source.quiet_notices(),
+                    source.video_download(),
+                )
             };
             if let Some(mut s) = pinned(self.settings) {
                 s.as_mut().show_expiry_policy(policy);
-                s.show_quiet_notices(quiet);
+                s.as_mut().show_quiet_notices(quiet);
+                s.show_video_download(video);
             }
         }
         if ch.filters

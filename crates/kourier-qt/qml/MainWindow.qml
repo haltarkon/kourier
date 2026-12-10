@@ -34,6 +34,10 @@ Kirigami.ApplicationWindow {
     signal hiddenToTray()
     // Closing without a tray, or the Quit key: the application should quit.
     signal closedForGood()
+    // Quit is Kourier's own Shortcut (under "Keyboard"). Kirigami's window has a quit shortcut too, which only CLOSES
+    // the window (with a tray icon: hides it). Beside ours one key had several owners, which Qt serves in turn: under
+    // KDE's theme Ctrl+Q hid the window on one press of four and did nothing on the others.
+    quitAction.enabled: false
     // The chat column is on screen with a conversation (read markers, notifications).
     readonly property bool chatShown: root.activeChat !== null && root.workbench !== null && App.timeline.conversationId !== 0 && !App.layout.settingsShown && !App.layout.detailsShown && !App.layout.viewerShown && !App.layout.searchShown && root.workbench.Kirigami.ColumnView.inViewport && (root.wideScreen || root.pageStack.currentItem === root.workbench)
     // What the keys Ctrl+Shift+A and Ctrl+Shift+U need (A10d, H2): the chat is shown AND its page is a page of
@@ -265,6 +269,34 @@ Kirigami.ApplicationWindow {
         sequences: ["Escape"]
         enabled: root.overlayWanted
         onActivated: root.closeOverlay()
+    }
+
+    // Back (Alt+Left). Kirigami's page row hands `backRequested` an object and reads `accepted` from it. Qt 6.12 gives
+    // a signal handler a copy of it, so a page that took the Back was left all the same. The row's own shortcut is
+    // turned off and the window asks the workbench itself. With none found to turn off, this one stays off: two
+    // enabled shortcuts of one key would fire neither. For the same reason no literal "Alt+Left" stands beside
+    // `StandardKey.Back`: it is that key already, and a key listed twice fires nothing.
+    property bool backKeyTaken: false
+    function takeRowsBackKey(): void {
+        const owned = root.pageStack.resources;
+        for (let i = 0; i < owned.length; ++i) {
+            if (owned[i] instanceof Shortcut && Array.from(owned[i].sequences).indexOf(StandardKey.Back) >= 0) {
+                owned[i].enabled = false;
+                root.backKeyTaken = true;
+            }
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.Back]
+        enabled: root.backKeyTaken
+        onActivated: root.windowBack()
+    }
+    function windowBack(): void {
+        const row = root.pageStack;
+        if (row.layers.depth <= 1 && row.currentItem === root.workbench && root.workbench.takeBack()) {
+            return;
+        }
+        row.goBack();
     }
 
     // A click on a view of the strip: it shows (and the side area opens), a click on the shown view hides the side
@@ -1954,11 +1986,14 @@ Kirigami.ApplicationWindow {
         enabled: root.keysActive && (root.chatKeys || root.undoStanding !== null)
         onActivated: root.undoStanding !== null ? root.undoArchive(root.undoStanding) : root.keyArchive(false)
     }
+    // (Where a theme's own key IS the literal beside it, the Shortcut holds one key twice: Qt calls every press
+    // ambiguous and `activated` never comes. Hence both handlers, here and on Quit.)
     Shortcut {
         id: settingsKey
         sequences: [StandardKey.Preferences, "Ctrl+,"]
         enabled: root.keysActive
         onActivated: root.leavingLink(root.openSettings)
+        onActivatedAmbiguously: root.leavingLink(root.openSettings)
     }
     // Close closes the focused group's active tab; with no tab open it follows the close button (to the tray,
     // or quit). Quit always quits, also from a dialog.
@@ -1977,7 +2012,9 @@ Kirigami.ApplicationWindow {
     }
     Shortcut {
         sequences: [StandardKey.Quit, "Ctrl+Q"]
+        context: Qt.ApplicationShortcut
         onActivated: root.quitAsking()
+        onActivatedAmbiguously: root.quitAsking()
     }
 
     // Tab walks a wide window the way the eye does: the search field, the conversations (and the
@@ -2082,6 +2119,7 @@ Kirigami.ApplicationWindow {
     Component.onCompleted: {
         // (`columnsMirrored`: the stack's own margins follow the columns; its pages keep the window's mirroring.)
         root.pageStack.LayoutMirroring.enabled = Qt.binding(() => root.columnsMirrored);
+        root.takeRowsBackKey();
         if (App.loaded) {
             root.start();
         }

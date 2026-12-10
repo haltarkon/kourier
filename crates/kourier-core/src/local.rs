@@ -376,6 +376,30 @@ pub(crate) fn resendable_commands(
     Ok((cmds, dropped))
 }
 
+/// The `settings` row of "download videos automatically": one for the whole core. No row, the
+/// default, means a video waits for a click.
+const DOWNLOAD_VIDEOS: (&str, &str) = ("core", "download_videos");
+
+/// Whether videos are fetched as they arrive (`UiCommand::SetVideoDownload`).
+pub(crate) fn videos_automatic(conn: &Connection) -> Result<bool> {
+    let value: Option<String> = conn
+        .prepare_cached("SELECT value FROM settings WHERE scope = ?1 AND key = ?2")?
+        .query_row(DOWNLOAD_VIDEOS, |r| r.get(0))
+        .optional()?;
+    Ok(value.as_deref() == Some("on"))
+}
+
+/// Stores that choice. It holds for the videos of messages that arrive from now on.
+pub(crate) fn set_videos_automatic(conn: &Connection, on: bool) -> Result<()> {
+    let (scope, key) = DOWNLOAD_VIDEOS;
+    conn.prepare_cached(
+        "INSERT INTO settings(scope, key, value) VALUES (?1, ?2, ?3)
+         ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value",
+    )?
+    .execute((scope, key, if on { "on" } else { "off" }))?;
+    Ok(())
+}
+
 /// The account's Kourier-local preferences.
 pub(crate) fn local_prefs(
     conn: &Connection,

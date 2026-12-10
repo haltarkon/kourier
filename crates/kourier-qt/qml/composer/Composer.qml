@@ -787,7 +787,9 @@ QQC2.ToolBar {
                             Image {
                                 id: picture
                                 anchors.fill: parent
-                                visible: status === Image.Ready
+                                // (A video's frame that could not be made arrives as one
+                                // clear pixel: the icon stays.)
+                                visible: status === Image.Ready && implicitWidth > 1
                                 source: fileRow.preview
                                 asynchronous: true
                                 smooth: true
@@ -801,6 +803,25 @@ QQC2.ToolBar {
                                 width: Kirigami.Units.iconSizes.smallMedium
                                 height: width
                                 source: fileRow.icon
+                            }
+                            // A video's frame says it is one.
+                            Loader {
+                                anchors.centerIn: parent
+                                active: picture.visible && fileRow.kind === "video"
+                                sourceComponent: Rectangle {
+                                    objectName: "clipBadge"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: implicitWidth
+                                    radius: width / 2
+                                    Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
+                                    Kirigami.Theme.inherit: false
+                                    color: Qt.alpha(Kirigami.Theme.backgroundColor, Style.overlayOpacity)
+                                    Kirigami.Icon {
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        source: "media-playback-start"
+                                    }
+                                }
                             }
                             // The frame of a tile that shows an icon; a picture is its own edge
                             // (its square corners would stand out of a rounded frame).

@@ -74,7 +74,7 @@ pub fn revision(att: &Attachment) -> u32 {
     x = fnv(x, &h.to_le_bytes());
     x = fnv(x, att.mime.as_bytes());
     x = fnv(x, att.blurhash.as_deref().unwrap_or("").as_bytes());
-    x = fnv(x, &[u8::from(att.thumb.is_some())]);
+    x = fnv(x, &[u8::from(att.thumb.is_some()), att.still as u8]);
     // Fold to 32 bits; the value only has to change, not to be unique.
     (x ^ (x >> 32)) as u32
 }
@@ -142,8 +142,7 @@ pub fn is_animated(att: &Attachment, sticker: bool) -> bool {
 /// MP4 clips with a GIF flag). No picture decoder plays those: until there is an in-app
 /// video player they show their placeholder and open in another application.
 pub fn is_clip(att: &Attachment) -> bool {
-    att.kind == AttachmentKind::Video
-        || att.kind == AttachmentKind::Gif && essence(&att.mime).starts_with("video/")
+    att.kind.is_clip(&att.mime)
 }
 
 /// The attachment kind the core will most likely give a file, from its name (the core sniffs

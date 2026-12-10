@@ -389,6 +389,10 @@ impl Store {
             }
             Query::ExpiryPolicy => QueryData::ExpiryPolicy(Default::default()),
             Query::QuietNotices => QueryData::QuietNotices(false),
+            Query::VideoDownload => QueryData::VideoDownload {
+                on: false,
+                frames: true,
+            },
             Query::Filters => QueryData::Filters(kourier_core::facade::FilterList {
                 filters: Vec::new(),
                 set: std::sync::Arc::new(kourier_core::facade::FilterSet::empty()),

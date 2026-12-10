@@ -389,6 +389,7 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
         ("kourier-db", &[][..]),
         ("kourier-blob", &[][..]),
         ("kourier-media", &[][..]),
+        ("kourier-video", &[][..]),
         ("kourier-mesh", &[][..]),
         (
             "kourier-core",
@@ -399,6 +400,7 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
                 "kourier-blob",
                 "kourier-media",
                 "kourier-mesh",
+                "kourier-video",
             ][..],
         ),
         (

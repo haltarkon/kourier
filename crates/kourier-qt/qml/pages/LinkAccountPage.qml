@@ -77,10 +77,11 @@ Kirigami.ScrollablePage {
         }
     ]
 
+    // (Leaving comes a turn later, as on `RiskNoticePage`: the page row steps back first.)
     onBackRequested: event => {
         App.login.cancel();
         event.accepted = true;
-        page.cancelled();
+        Qt.callLater(() => page.cancelled());
     }
 
     ColumnLayout {

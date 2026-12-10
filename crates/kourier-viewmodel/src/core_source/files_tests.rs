@@ -1168,6 +1168,46 @@ fn listed(src: &CoreSource) -> Vec<i64> {
 }
 
 #[test]
+fn the_choice_about_videos_is_read_from_the_core_and_a_choice_reaches_it() {
+    let store = Store::new(&[(1, 3)]);
+    let (mut src, sent) = opened(&store);
+    let video = |queries: Vec<(QueryToken, Query)>| {
+        queries
+            .into_iter()
+            .filter(|(_, q)| matches!(q, Query::VideoDownload))
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+    };
+    // Not known before the core said: nothing to switch.
+    assert_eq!(src.video_download(), None);
+    commands(&sent);
+    assert!(!src.set_video_download(true));
+    assert!(commands(&sent).is_empty());
+    take_queries(&sent);
+    src.load_settings();
+    let asked = video(take_queries(&sent));
+    assert_eq!(asked.len(), 1);
+    let answer = QueryData::VideoDownload {
+        on: false,
+        frames: false,
+    };
+    assert!(src.on_event(&result(asked[0], answer)).settings);
+    let held = src.video_download().expect("answered");
+    assert!(!held.on && !held.frames);
+    // A choice: shown at once, sent to the core and read back.
+    assert!(src.set_video_download(true));
+    assert!(src.video_download().is_some_and(|v| v.on && !v.frames));
+    assert!(matches!(
+        commands(&sent).as_slice(),
+        [UiCommand::SetVideoDownload { on: true }]
+    ));
+    assert_eq!(video(take_queries(&sent)).len(), 1);
+    // The same choice again sends nothing.
+    assert!(src.set_video_download(true));
+    assert!(commands(&sent).is_empty() && take_queries(&sent).is_empty());
+}
+
+#[test]
 fn the_quiet_notices_option_is_read_from_the_core_and_a_choice_reaches_it() {
     let store = Store::new(&[(1, 3)]);
     let (mut src, sent) = opened(&store);

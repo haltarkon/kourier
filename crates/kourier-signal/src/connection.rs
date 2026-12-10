@@ -1572,9 +1572,28 @@ mod tests {
                     }
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 };
-                let retry_at = || match &*conn.borrow() {
-                    ConnState::Offline { retry_at_ms } => *retry_at_ms,
-                    _ => None,
+                // The wait a failure leads to. It is waited for: settling for 30 ms and then
+                // reading it failed on a loaded machine.
+                let waiting = || {
+                    let (conn, clock) = (conn.clone(), clock.clone());
+                    async move {
+                        let started = std::time::Instant::now();
+                        loop {
+                            let at = match &*conn.borrow() {
+                                ConnState::Offline { retry_at_ms } => *retry_at_ms,
+                                _ => None,
+                            };
+                            if let Some(at) = at.filter(|at| *at > clock.now_ms()) {
+                                return at;
+                            }
+                            assert!(
+                                started.elapsed() < Duration::from_secs(5),
+                                "no wait for the next attempt: {:?}",
+                                *conn.borrow()
+                            );
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    }
                 };
                 let (nudge, nudges) = mpsc::unbounded_channel();
                 let stop = CancellationToken::new();
@@ -1584,8 +1603,7 @@ mod tests {
                 settle().await;
                 until("the first attempt", 1).await;
                 transport.auth_fail.notify_one();
-                settle().await;
-                assert_eq!(retry_at(), Some(T + 1_000), "{:?}", *conn.borrow());
+                assert_eq!(waiting().await, T + 1_000);
                 assert_eq!(attempts(), 1, "no attempt before the delay is over");
                 clock.advance(Duration::from_secs(1));
                 settle().await;
@@ -1593,8 +1611,7 @@ mod tests {
                 // The second one fails too: 2 s now. Three more failures grow it further.
                 for (n, delay_s) in [(2, 2), (3, 3), (4, 5), (5, 8)] {
                     transport.auth_fail.notify_one();
-                    settle().await;
-                    let at = retry_at().expect("waiting for the next attempt");
+                    let at = waiting().await;
                     assert!(
                         at >= clock.now_ms() + delay_s * 1_000
                             && at <= clock.now_ms() + delay_s * 1_000 + 5_000,
@@ -1617,8 +1634,7 @@ mod tests {
                 until("the attempt after the hint", 7).await;
                 // It fails without a hint: one retry per burst, and the delays start over.
                 transport.auth_fail.notify_one();
-                settle().await;
-                assert_eq!(retry_at(), Some(clock.now_ms() + 1_000));
+                assert_eq!(waiting().await, clock.now_ms() + 1_000);
                 assert_eq!(attempts(), 7);
 
                 // An attempt the server itself refused is another matter: the network works,

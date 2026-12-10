@@ -75,10 +75,10 @@ use kourier_backend_api::{
 use kourier_db::failpoint;
 use kourier_db::rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use kourier_model::{
-    AccountHold, AccountId, AccountState, AttachmentId, BackendError, BlobKey, BlobRef, Body,
-    ConvKey, ConversationFeatures, ConversationId, DisappearKind, EditTarget, ErrorKind, Expiry,
-    FailReason, MessageId, MsgIdScope, MsgTarget, NetMsgId, NetworkKind, Origin, OutboxPolicy,
-    OutgoingState, QuoteSnapshot, RecipientState, Redacted, ReplyTo, Text, UserId,
+    AccountHold, AccountId, AccountState, AttachmentId, AttachmentKind, BackendError, BlobKey,
+    BlobRef, Body, ConvKey, ConversationFeatures, ConversationId, DisappearKind, EditTarget,
+    ErrorKind, Expiry, FailReason, MessageId, MsgIdScope, MsgTarget, NetMsgId, NetworkKind, Origin,
+    OutboxPolicy, OutgoingState, QuoteSnapshot, RecipientState, Redacted, ReplyTo, Text, UserId,
 };
 
 use crate::actions::{self, Facts, Sending};
@@ -1370,7 +1370,8 @@ impl<'c> Target<'c> {
                 i64::try_from(idx).unwrap_or(i64::MAX),
                 file,
                 thumb,
-                now,
+                // A video that got no frame now (no ffmpeg yet) is looked at again later.
+                (f.thumb.is_some() || f.kind != AttachmentKind::Video).then_some(now),
             ))?;
         }
         Ok(())
@@ -3784,6 +3785,7 @@ mod tests {
             kourier_fake::Script::new("ids", vec![UserId::parse(ME).unwrap()]),
         );
         let picture = |i: usize| Imported {
+            duration_ms: None,
             kind: AttachmentKind::Image,
             content: AttachmentKind::Image,
             file_name: None,
@@ -3880,6 +3882,7 @@ mod tests {
         let n = 2 * ENQUEUE_CHUNK + 22;
         let files: std::sync::Arc<[Imported]> = (0..n)
             .map(|i| Imported {
+                duration_ms: None,
                 kind: AttachmentKind::File,
                 content: AttachmentKind::File,
                 file_name: Some(format!("doc-{i:03}.txt")),
@@ -4068,6 +4071,7 @@ mod tests {
         let n = ENQUEUE_CHUNK + 6;
         let files: std::sync::Arc<[Imported]> = (0..n)
             .map(|i| Imported {
+                duration_ms: None,
                 kind: AttachmentKind::File,
                 content: AttachmentKind::File,
                 file_name: Some(format!("doc-{i:03}.txt")),
@@ -4221,6 +4225,7 @@ mod tests {
         );
         let files: std::sync::Arc<[Imported]> = (0..2 * ENQUEUE_CHUNK + 22)
             .map(|i| Imported {
+                duration_ms: None,
                 kind: AttachmentKind::File,
                 content: AttachmentKind::File,
                 file_name: Some(format!("doc-{i:03}.txt")),
@@ -4354,6 +4359,7 @@ mod tests {
         use kourier_model::AttachmentKind;
         (0..n)
             .map(|i| Imported {
+                duration_ms: None,
                 kind: AttachmentKind::File,
                 content: AttachmentKind::File,
                 file_name: Some(format!("doc-{i:03}.txt")),

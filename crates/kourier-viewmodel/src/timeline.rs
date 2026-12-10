@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use kourier_model::{
     AskFailure, Attachment, AttachmentId, AttachmentKind, AttachmentState, Body, CannotSend,
-    FailReason, Message, MessageId, OutgoingState, SendPhase, UserId,
+    FailReason, Message, MessageId, OutgoingState, SendPhase, Still, UserId,
 };
 
 use crate::i18n::{trc, trfc, trnc, trnfc};
@@ -242,8 +242,12 @@ pub struct ImageBlock {
     /// Full-size URL (`image://kourier/att/…`, the viewer's still); empty until downloaded,
     /// for clips and for GIFs that play from their copy.
     pub full_url: String,
-    /// Blurhash placeholder URL (`image://kourier/blurhash/…`); empty without a blurhash.
+    /// Placeholder URL (`image://kourier/blurhash/…`: the blurhash, or the small picture a
+    /// video came with); empty without either.
     pub placeholder_url: String,
+    /// The placeholder is the small picture a video came with: asked for at its own size, not
+    /// as a blur.
+    pub sender_frame: bool,
     /// Shown animated from a tmpfs copy (GIFs, animated stickers; `OpenMedia`).
     pub animated: bool,
     /// A well-known picture or video type: handed to another application without a
@@ -326,6 +330,7 @@ pub fn model_size_text(m: &ModelInfo) -> String {
 crate::safe_debug!(ImageBlock {
     attachment,
     kind,
+    sender_frame,
     animated,
     media,
     width,
@@ -1460,8 +1465,10 @@ pub(crate) fn attachment_block(att: &Attachment, sticker: bool) -> Block {
                     .unwrap_or_default()
             };
             let blurhash = att.blurhash.clone().unwrap_or_default();
-            // Videos, and "GIFs" that are videos, are clips for another application.
+            // Videos, and "GIFs" that are videos, are clips for another application: they are
+            // drawn from the frame the core took of them, once there is one.
             let clip = media::is_clip(att);
+            let sender_frame = clip && att.still == Still::SenderFrame;
             let animated = media::is_animated(att, sticker);
             Block::Image(ImageBlock {
                 attachment: att.id,
@@ -1470,11 +1477,13 @@ pub(crate) fn attachment_block(att: &Attachment, sticker: bool) -> Block {
                 } else {
                     att.kind
                 },
-                // Clips have no decodable still yet: only their placeholder shows.
-                url: if clip {
-                    String::new()
-                } else {
-                    url(MediaVariant::Thumb)
+                url: match att.id {
+                    // A frame stays when the file went (a download that must be repeated).
+                    Some(id) if clip && att.still == Still::Frame => {
+                        media::media_url(MediaVariant::Thumb, id, rev)
+                    }
+                    _ if clip => String::new(),
+                    _ => url(MediaVariant::Thumb),
                 },
                 // The viewer's still; a GIF that plays is shown from its copy instead.
                 full_url: if clip || att.kind == AttachmentKind::Gif && animated {
@@ -1483,12 +1492,13 @@ pub(crate) fn attachment_block(att: &Attachment, sticker: bool) -> Block {
                     url(MediaVariant::Full)
                 },
                 placeholder_url: match att.id {
-                    Some(id) if !blurhash.is_empty() => {
+                    Some(id) if !blurhash.is_empty() || sender_frame => {
                         media::media_url(MediaVariant::Blurhash, id, rev)
                     }
                     _ => String::new(),
                 },
                 animated,
+                sender_frame,
                 media: media_mime,
                 width,
                 height,

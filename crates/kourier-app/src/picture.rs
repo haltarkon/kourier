@@ -18,8 +18,10 @@
 //! truncated or tampered file), is not downloaded yet or is no picture of a known format gives
 //! its blurhash, or a neutral grey tile; an avatar that fails reports [`Image::None`].
 
+use std::collections::HashMap;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use kourier_model::AttachmentId;
 use zeroize::Zeroizing;
@@ -202,6 +204,14 @@ pub trait MediaStore: Send + Sync {
     }
     /// RGBA pixels of a blurhash at `width` × `height`.
     fn blurhash(&self, hash: &str, width: u32, height: u32) -> Option<Vec<u8>>;
+    /// The moving preview of the video in `blob`: width, height and RGBA pixels.
+    fn video_strip(&self, _blob: &MediaBlob) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+    /// A frame of a video file of the user's own: width, height and RGBA pixels.
+    fn local_video_still(&self, _path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
     /// Decrypts an avatar.
     fn avatar(&self, handle: u64) -> Result<Zeroizing<Vec<u8>>, ReadError>;
 }
@@ -236,6 +246,16 @@ impl MediaStore for AppHandle {
         self.media().placeholder(hash, width, height).ok()
     }
 
+    fn video_strip(&self, blob: &MediaBlob) -> Option<(u32, u32, Vec<u8>)> {
+        let strip = self.media().video_strip(blob)?;
+        Some((strip.width, strip.height, strip.rgba))
+    }
+
+    fn local_video_still(&self, path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+        let still = crate::facade::local_video_still(path, CLIP_EDGE)?;
+        Some((still.width, still.height, still.rgba))
+    }
+
     fn avatar(&self, handle: u64) -> Result<Zeroizing<Vec<u8>>, ReadError> {
         self.read_avatar(handle).map_err(|e| match e {
             crate::media::MediaError::UnknownHandle => ReadError::Missing,
@@ -245,6 +265,35 @@ impl MediaStore for AppHandle {
             }
         })
     }
+}
+
+/// The longest edge of the frame of a file waiting to be sent: it is shown as a small square.
+const CLIP_EDGE: u32 = 320;
+
+/// The files a front-end asked to show a frame of, by number: a request never holds a path, so
+/// it can name no other file.
+#[derive(Default)]
+struct Clips {
+    numbers: HashMap<PathBuf, usize>,
+    paths: Vec<PathBuf>,
+}
+
+static CLIPS: LazyLock<Mutex<Clips>> = LazyLock::new(Mutex::default);
+
+fn clips() -> MutexGuard<'static, Clips> {
+    CLIPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The request id (`clip/<number>`) for a frame of the video file at `path`, which the user chose
+/// to send. The same file keeps its number.
+pub fn clip_request(path: &Path) -> String {
+    let mut clips = clips();
+    let next = clips.paths.len();
+    let number = *clips.numbers.entry(path.to_owned()).or_insert(next);
+    if number == next {
+        clips.paths.push(path.to_owned());
+    }
+    format!("clip/{number}")
 }
 
 /// One parsed request id.
@@ -258,6 +307,11 @@ pub enum Request {
     Thumb(AttachmentId),
     /// `blurhash/<id>`: the placeholder.
     Blurhash(AttachmentId),
+    /// `strip/<id>`: the moving preview of a downloaded video, its pictures side by side
+    /// ([`STRIP_FRAMES`](crate::facade::STRIP_FRAMES)). Takes seconds: a worker of its own.
+    Strip(AttachmentId),
+    /// `clip/<number>`: a frame of a video file waiting to be sent ([`clip_request`]).
+    Clip(u64),
     /// `avatar/<handle>[?v=<rev>][&r=<radius>]`: an avatar cut to a square with rounded corners.
     Avatar {
         /// The avatar's handle.
@@ -292,6 +346,8 @@ impl Request {
             "att" => n.parse().ok().map(|n| Self::Full(AttachmentId(n))),
             "thumb" => n.parse().ok().map(|n| Self::Thumb(AttachmentId(n))),
             "blurhash" => n.parse().ok().map(|n| Self::Blurhash(AttachmentId(n))),
+            "strip" => n.parse().ok().map(|n| Self::Strip(AttachmentId(n))),
+            "clip" => n.parse().ok().map(Self::Clip),
             "avatar" => Some(Self::Avatar {
                 handle: n.parse().ok()?,
                 radius: corner_radius(query)?,
@@ -369,6 +425,17 @@ fn placeholder_size(req: (u32, u32), dims: Option<(u32, u32)>) -> (u32, u32) {
 
 /// The stand-in for an attachment that cannot be shown: its blurhash, else a grey tile.
 fn stand_in(store: &dyn MediaStore, entry: Option<&MediaEntry>, req: (u32, u32)) -> Image {
+    // The small picture a video came with says more than its blurhash. The core kept only a
+    // small JPEG, and the front-end reads it as JPEG and nothing else (`Codec::sniff`).
+    if let Some(frame) = entry.and_then(|e| e.preview.as_deref())
+        && Codec::sniff(frame) == Some(Codec::Jpeg)
+    {
+        return Image::Encoded {
+            bytes: Zeroizing::new(frame.to_vec()),
+            codec: Codec::Jpeg,
+            corner: None,
+        };
+    }
     if let Some(e) = entry
         && let Some(hash) = e.blurhash.as_deref()
     {
@@ -483,6 +550,51 @@ pub fn core_thumbnail(store: &dyn MediaStore, id: AttachmentId, decodable: &[Cod
     }
 }
 
+/// The answer for a preview that cannot be made: one clear pixel, which a front-end does not
+/// show. (A failed request would be a warning in the log for every video on a system without
+/// ffmpeg.)
+fn nothing() -> Image {
+    Image::Rgba {
+        width: 1,
+        height: 1,
+        pixels: vec![0; 4],
+    }
+}
+
+/// The frame of a file waiting to be sent.
+fn clip(store: &dyn MediaStore, number: u64) -> Image {
+    let path = usize::try_from(number)
+        .ok()
+        .and_then(|n| clips().paths.get(n).cloned());
+    match path.and_then(|path| store.local_video_still(&path)) {
+        Some((width, height, pixels)) => Image::Rgba {
+            width,
+            height,
+            pixels,
+        },
+        None => nothing(),
+    }
+}
+
+/// The moving preview of a video that is here; nothing for anything else.
+fn strip(store: &dyn MediaStore, id: AttachmentId) -> Image {
+    let Ok(Some(entry)) = store.entry(id) else {
+        return nothing();
+    };
+    let video = entry
+        .is_video()
+        .then(|| entry.blob(MediaVariant::Full))
+        .flatten();
+    match video.and_then(|blob| store.video_strip(blob)) {
+        Some((width, height, pixels)) => Image::Rgba {
+            width,
+            height,
+            pixels,
+        },
+        None => nothing(),
+    }
+}
+
 /// [`resolve_request`] that never decrypts a file of more than `max_plain` bytes (by the size
 /// of its encrypted file; `None` is no limit): such a file is skipped like one that is not a
 /// picture, so the entry's thumbnail is served when it has one, else the stand-in. The engine
@@ -511,6 +623,8 @@ pub fn resolve_request_capped(
         }
         Request::Full(id) | Request::Blurhash(id) => (id, false),
         Request::Thumb(id) => (id, true),
+        Request::Strip(id) => return strip(store, id),
+        Request::Clip(number) => return clip(store, number),
     };
     let size_of = |entry: Option<&MediaEntry>| match want {
         Want::Size(w, h) => (w, h),
@@ -632,6 +746,7 @@ mod tests {
                 }),
                 thumb: self.thumb.then(|| blob(self.key.clone(), "image/webp")),
                 blurhash: Some("LKO2?U%2Tw=w]~RBVZRi};RPxuwH".into()),
+                preview: None,
                 dims: Some(self.dims),
             }))
         }
@@ -656,6 +771,11 @@ mod tests {
 
         fn blurhash(&self, _hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
             Some(vec![7; (width * height * 4) as usize])
+        }
+
+        fn local_video_still(&self, path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+            self.reads.lock().unwrap().push("still");
+            (path.extension().is_some_and(|e| e == "mp4")).then(|| (2, 1, vec![9; 8]))
         }
 
         fn avatar(&self, handle: u64) -> Result<Zeroizing<Vec<u8>>, ReadError> {
@@ -1151,5 +1271,27 @@ mod tests {
             &Codec::ALL,
         );
         assert!(matches!(img, Image::Rgba { .. }));
+    }
+
+    #[test]
+    fn a_frame_of_a_file_to_send_is_asked_by_number_and_never_by_path() {
+        let store = fake([1; 32], false);
+        let video = clip_request(Path::new("/somewhere/a clip.mp4"));
+        let other = clip_request(Path::new("/somewhere/broken.mov"));
+        assert!(video.starts_with("clip/") && video != other);
+        assert_eq!(clip_request(Path::new("/somewhere/a clip.mp4")), video);
+        let frame = Image::Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![9; 8],
+        };
+        assert_eq!(resolve(&store, &format!("{video}?v=7"), 36, 36), frame);
+        // No frame can be made: one clear pixel, not a failed request.
+        assert_eq!(resolve(&store, &other, 36, 36), nothing());
+        store.reads.lock().unwrap().clear();
+        // A number nobody was given, or a path where the number goes, reads no file.
+        assert_eq!(resolve(&store, "clip/999999", 36, 36), nothing());
+        assert_eq!(resolve(&store, "clip//etc/passwd", 36, 36), Image::None);
+        assert!(store.reads.lock().unwrap().is_empty());
     }
 }

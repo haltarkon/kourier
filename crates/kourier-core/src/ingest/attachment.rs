@@ -148,7 +148,8 @@ pub(super) fn message_atts(conn: &Connection, message: MessageId) -> Result<Vec<
     .collect()
 }
 
-/// The account's auto-download preferences and the network's receive limit.
+/// The account's auto-download preferences (with the profile's own choice about videos) and the
+/// network's receive limit.
 pub(super) fn download_prefs(
     conn: &Connection,
     account: AccountId,
@@ -158,10 +159,9 @@ pub(super) fn download_prefs(
         .query_row([account.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let prefs: AccountLocalPrefs = sql::from_json(&prefs)?;
     let caps: Option<AccountCaps> = sql::from_json_opt(caps)?;
-    Ok((
-        prefs.auto_download,
-        caps.and_then(|c| c.max_receive_attachment_bytes),
-    ))
+    let mut auto = prefs.auto_download;
+    auto.videos |= crate::local::videos_automatic(conn)?;
+    Ok((auto, caps.and_then(|c| c.max_receive_attachment_bytes)))
 }
 
 /// The names (`Attachment::net_ids`) of attachment number `idx` of `body`, empty when the

@@ -26,6 +26,7 @@ kourier-db = { path = "crates/kourier-db" }
 kourier-blob = { path = "crates/kourier-blob" }
 kourier-media = { path = "crates/kourier-media" }
 kourier-mesh = { path = "crates/kourier-mesh" }
+kourier-video = { path = "crates/kourier-video" }
 kourier-core = { path = "crates/kourier-core" }
 kourier-fake = { path = "crates/kourier-fake" }
 kourier-signal = { path = "crates/kourier-signal" }

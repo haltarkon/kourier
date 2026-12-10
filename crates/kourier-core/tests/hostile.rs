@@ -574,7 +574,8 @@ fn an_edit_changes_a_text_or_a_caption_and_nothing_else() {
         attachments,
         caption: caption.map(Text::plain),
     };
-    let mut view_once = message(6, media(vec![photo()], None));
+    // A view-once text: it is stored as it is and is no text to edit all the same.
+    let mut view_once = message(6, Body::text("shown once"));
     view_once.view_once = true;
     let bodies: Vec<(i64, IncomingMessage)> = vec![
         (1, message(1, Body::Sticker(Box::new(photo())))),

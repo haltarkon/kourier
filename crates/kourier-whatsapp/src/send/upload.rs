@@ -358,7 +358,7 @@ pub(crate) struct Prepared {
     pub dims: Option<(u32, u32)>,
     /// Whole seconds (an MP4).
     pub seconds: Option<u32>,
-    /// The inline thumbnail of a picture.
+    /// The inline thumbnail of a picture or a video.
     pub thumbnail: Option<Vec<u8>>,
 }
 
@@ -615,8 +615,10 @@ pub(crate) fn prepare(
         route
     };
     let mime = route.mimetype(&mime).to_owned();
-    if route.shape != route::Shape::Image {
-        thumbnail = None;
+    match route.shape {
+        route::Shape::Image => {}
+        route::Shape::Video => thumbnail = video_thumbnail(blob_dir, attachment, halt)?,
+        _ => thumbnail = None,
     }
 
     let (file, mut writer) = TempFile::create(tmp_dir)?;
@@ -654,6 +656,30 @@ pub(crate) fn prepare(
         seconds,
         thumbnail,
     })
+}
+
+/// The inline picture of a video message: the frame the core took of the video, through the one
+/// still-picture function ([`still`]). A frame that cannot be read or made small leaves the
+/// message without one; it never stops the send.
+fn video_thumbnail(
+    blob_dir: &Path,
+    attachment: &Attachment,
+    halt: &Halt,
+) -> Result<Option<Vec<u8>>, BackendError> {
+    let Some(frame) = attachment.thumb.as_ref() else {
+        return Ok(None);
+    };
+    if halt.halted() {
+        return Err(halt.halted_error());
+    }
+    let key = FileKey::from_bytes(*frame.key.expose());
+    let bytes = tmp::core_file(blob_dir, &frame.path)
+        .ok()
+        .and_then(|path| kourier_blob::read_all(&path, &key).ok())
+        .map(Zeroizing::new);
+    Ok(bytes
+        .and_then(|b| still(&b, "image/jpeg", None).ok())
+        .and_then(|s| s.thumbnail))
 }
 
 /// A read of the core's file failed: the stop, the machine's moment (tried again), or the file itself.

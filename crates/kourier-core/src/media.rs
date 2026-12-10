@@ -6,7 +6,7 @@
 //! changes; keys are zeroized when an entry is dropped.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,6 +19,47 @@ use crate::facade::Internal;
 
 /// Entries the table keeps (least recently used go first).
 pub const MEDIA_HANDLES: usize = 4096;
+
+/// Pictures in a video's moving preview.
+pub use kourier_video::STRIP_FRAMES;
+
+/// Pictures taken from a video: one frame, or the moving preview's [`STRIP_FRAMES`] of one size
+/// side by side.
+pub struct Pixels {
+    /// Width of the whole row.
+    pub width: u32,
+    /// Height of each picture.
+    pub height: u32,
+    /// RGBA8888, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+fn opaque(frame: kourier_video::Frame) -> Pixels {
+    let mut rgba = Vec::with_capacity(frame.rgb.len() / 3 * 4);
+    for pixel in frame.rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(pixel);
+        rgba.push(u8::MAX);
+    }
+    Pixels {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    }
+}
+
+/// A still frame of a video file the user is about to send, at most `edge` pixels on its longest
+/// side; `None` when none can be made (no ffmpeg, not a video it reads). Blocking: a worker
+/// thread.
+pub fn local_video_still(path: &Path, edge: u32) -> Option<Pixels> {
+    kourier_video::Video::open(path)
+        .and_then(|mut video| {
+            let length = video.info()?.duration_ms;
+            video.poster(length, edge)
+        })
+        .inspect_err(|e| tracing::debug!(error = %e, "no frame of a file to send"))
+        .ok()
+        .map(opaque)
+}
 
 /// One encrypted file of an attachment.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,13 +99,15 @@ pub struct MediaEntry {
     pub thumb: Option<MediaBlob>,
     /// Blurhash placeholder.
     pub blurhash: Option<String>,
+    /// The small JPEG a video came with, while there is no frame of its own.
+    pub preview: Option<Arc<[u8]>>,
     /// Display dimensions.
     pub dims: Option<(u32, u32)>,
 }
 
 kourier_model::redacting_debug!(MediaEntry {
     attachment, account, kind, mime, state, file, thumb, dims
-} redact { blurhash });
+} redact { blurhash, preview });
 
 /// Which file of an entry to read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,6 +131,11 @@ pub enum MediaVariant {
 pub const MAX_TIMELINE_PIXELS: u64 = 4096 * 4096;
 
 impl MediaEntry {
+    /// Whether this is a video: its file is never drawn as a picture.
+    pub fn is_video(&self) -> bool {
+        self.kind.is_clip(self.mime.as_deref().unwrap_or_default())
+    }
+
     /// The blob for `variant`, if there is one.
     pub fn blob(&self, variant: MediaVariant) -> Option<&MediaBlob> {
         match variant {
@@ -128,6 +176,10 @@ impl MediaEntry {
     /// An entry without a thumbnail (not derived yet, or a format `kourier-media` cannot
     /// decode) gives the file, as [`MediaEntry::blob`] does.
     pub fn timeline_blob(&self, want: (u32, u32)) -> Option<&MediaBlob> {
+        // A video is drawn from its frame, whatever the size asked for.
+        if self.is_video() {
+            return self.thumb.as_ref();
+        }
         let (Some(file), Some(thumb)) = (self.file.as_ref(), self.thumb.as_ref()) else {
             return self.blob(MediaVariant::Thumb);
         };
@@ -286,6 +338,23 @@ impl MediaHandles {
         Ok(out)
     }
 
+    /// The moving preview of the video in `blob`; `None` when none can be made (no ffmpeg, too
+    /// large to hold in memory, not a video it reads). The plain bytes stay in memory. Blocking
+    /// for seconds: a worker thread of its own, one at a time.
+    pub fn video_strip(&self, blob: &MediaBlob) -> Option<Pixels> {
+        use kourier_video::{STRIP_EDGE, Video};
+        let key = kourier_blob::FileKey::from_bytes(*blob.key.expose());
+        let mut reader = kourier_blob::BlobReader::open(&blob.path, &key).ok()?;
+        let frames = Video::in_memory(|out| std::io::copy(&mut reader, out).map(|_| ()))
+            .and_then(|mut video| {
+                let length = video.info()?.duration_ms.unwrap_or(0);
+                video.strip(length, STRIP_FRAMES, STRIP_EDGE)
+            })
+            .inspect_err(|e| tracing::debug!(error = %e, "no moving preview"))
+            .ok()?;
+        Some(opaque(frames))
+    }
+
     /// RGBA pixels (`width` × `height`, each clamped to 1…256) of a blurhash placeholder.
     pub fn placeholder(&self, blurhash: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         kourier_media::blurhash_rgba(blurhash, width, height)
@@ -423,6 +492,7 @@ mod tests {
             }),
             thumb: None,
             blurhash: Some("LKO2?U%2Tw=w]~RBVZRi};RPxuwH".into()),
+            preview: None,
             dims: Some((4, 3)),
         }
     }
@@ -468,6 +538,7 @@ mod tests {
             file: Some(blob("/file")),
             thumb: Some(blob("/thumb")),
             mime: Some(mime.to_owned()),
+            preview: None,
             dims: Some((w, h)),
             ..entry(1)
         }

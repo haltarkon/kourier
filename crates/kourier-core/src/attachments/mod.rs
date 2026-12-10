@@ -155,6 +155,14 @@ impl DeriveJob {
 }
 
 impl DeriveJob {
+    /// Whether the file is a video a still frame is taken from: a video, or a "GIF" that is
+    /// one (Signal's GIFs are MP4 clips), never a sticker.
+    pub(crate) fn is_video(&self) -> bool {
+        !self.long_text
+            && !self.sticker
+            && self.kind.is_clip(self.mime.as_deref().unwrap_or_default())
+    }
+
     /// Whether the file looks like a 3D model to try (name or MIME; the content decides in
     /// `kourier_mesh::parse`): not a picture and not a long text.
     pub(crate) fn is_model(&self) -> bool {

@@ -528,6 +528,14 @@ pub(crate) fn message_events(input: Input<'_>, ctx: &Ctx) -> Result<Mapped, Fail
             ),
         }
     };
+    // A view-once photo, video or voice message is opened on the phone: the line Signal's and
+    // Telegram's are, with no pointer, key or caption, and nothing raw.
+    let view_once = message.is_view_once();
+    let (body, raw) = if view_once && crate::media::glimpse(base).is_some() {
+        (view_once_line(), None)
+    } else {
+        (body, raw)
+    };
     let reply_to = if setting.is_some() {
         None
     } else {
@@ -546,7 +554,7 @@ pub(crate) fn message_events(input: Input<'_>, ctx: &Ctx) -> Result<Mapped, Fail
         event.mentions_me = mentions_me;
         event.arrival = arrival;
         event.catch_up = catch_up;
-        event.view_once = message.is_view_once();
+        event.view_once = view_once;
         event.forwarded = context::forwarded(info);
         event.raw = raw;
         // A message carries only its own timer; the notice of a timer change carries none.
@@ -560,6 +568,14 @@ pub(crate) fn message_events(input: Input<'_>, ctx: &Ctx) -> Result<Mapped, Fail
         events.push(BackendEvent::Message(event));
     }
     valid(events)
+}
+
+/// What stands for a view-once photo, video or voice message: Kourier keeps nothing of it.
+pub(crate) fn view_once_line() -> Body {
+    Body::Unsupported {
+        kind_hint: "view-once".to_owned(),
+        summary: None,
+    }
 }
 
 /// The row's events, once every id passes the contract's own check.

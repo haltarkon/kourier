@@ -1,0 +1,17 @@
+[package]
+name = "kourier-video"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Pictures of videos (architecture §8.6): the system's ffmpeg and ffprobe in a process locked down
+# with Landlock and seccomp. No library of FFmpeg is linked.
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

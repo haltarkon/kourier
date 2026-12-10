@@ -8,7 +8,7 @@ use kourier_db::rusqlite::{Connection, OptionalExtension, Row};
 use kourier_model::{
     AccountId, AccountState, AccountUuid, Attachment, AttachmentId, AttachmentKind,
     AttachmentState, BlobKey, BlobRef, Body, ConnState, Contact, ConversationFeatures,
-    ConversationId, Deletion, DisappearKind, Expiry, Member, MemberRole, MessageId, ReplyTo,
+    ConversationId, Deletion, DisappearKind, Expiry, Member, MemberRole, MessageId, ReplyTo, Still,
     TargetAuthor, Text, UserId,
 };
 
@@ -788,7 +788,8 @@ fn gallery_sql(kind: MediaKind) -> String {
     let (index, flag) = gallery_index(kind);
     format!(
         "SELECT m.id, m.sort_key, a.idx, a.id, a.kind, a.mime, a.size, a.file_name, a.width,
-                a.height, a.duration_ms, a.blurhash, a.state
+                a.height, a.duration_ms, a.blurhash, a.state, a.thumb_file_id IS NOT NULL,
+                a.preview IS NOT NULL
          FROM messages m INDEXED BY {index}
          CROSS JOIN attachments a ON a.message_id = m.id
          WHERE m.conversation_id = ?1 AND m.body_kind = 'Media' AND m.{flag} = 1
@@ -837,6 +838,7 @@ pub(crate) fn chat_media(conn: &Connection, q: &ChatMediaQuery) -> Result<ChatMe
         Option<i64>,
         Option<String>,
         String,
+        (bool, bool),
     );
     let raws: Vec<Raw> = conn
         .prepare_cached(&gallery_sql(q.kind))?
@@ -855,6 +857,7 @@ pub(crate) fn chat_media(conn: &Connection, q: &ChatMediaQuery) -> Result<ChatMe
                 r.get(10)?,
                 r.get(11)?,
                 r.get(12)?,
+                (r.get(13)?, r.get(14)?),
             ))
         })?
         .collect::<kourier_db::rusqlite::Result<_>>()?;
@@ -863,16 +866,20 @@ pub(crate) fn chat_media(conn: &Connection, q: &ChatMediaQuery) -> Result<ChatMe
         .into_iter()
         .take(usize::try_from(limit).unwrap_or(usize::MAX))
         .map(
-            |(msg, sort_key, idx, id, kind, mime, size, name, w, h, dur, blurhash, state)| {
+            |(msg, sort_key, idx, id, kind, mime, size, name, w, h, dur, blurhash, state, has)| {
                 let state = sql::from_json::<AttachmentState>(&state)?;
+                let kind: AttachmentKind = sql::from_enum_name(&kind)?;
+                let mime = mime.unwrap_or_default();
+                let still = still_of(kind, &mime, has.0, has.1);
                 Ok(ChatMediaItem {
                     message: MessageId(msg),
                     sort_key,
                     idx: sql::u32_of(idx),
                     attachment: Attachment {
                         id: Some(AttachmentId(id)),
-                        kind: sql::from_enum_name(&kind)?,
-                        mime: mime.unwrap_or_default(),
+                        kind,
+                        mime,
+                        still,
                         size: size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0),
                         file_name: name,
                         dims: w.zip(h).map(|(w, h)| (sql::u32_of(w), sql::u32_of(h))),
@@ -1489,6 +1496,8 @@ struct AttRaw {
     duration_ms: Option<i64>,
     blurhash: Option<String>,
     model: Option<kourier_model::ModelFacts>,
+    has_thumb: bool,
+    has_preview: bool,
 }
 
 /// The model mark of an attachment row: present only when the derive step wrote all of it.
@@ -1509,6 +1518,16 @@ fn model_facts(
     })
 }
 
+/// What there is to draw of a video: a frame of its own, or only the small picture the message
+/// came with.
+fn still_of(kind: AttachmentKind, mime: &str, has_thumb: bool, has_preview: bool) -> Still {
+    match (kind.is_clip(mime), has_thumb, has_preview) {
+        (true, true, _) => Still::Frame,
+        (true, false, true) => Still::SenderFrame,
+        _ => Still::None,
+    }
+}
+
 fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<MessageRow> {
     let mut body: Body = sql::from_json(&raw.body)?;
     // Attachment ids, download states and what the core learned since (size, type, dimensions,
@@ -1517,7 +1536,8 @@ fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<Mess
     let atts: Vec<AttRaw> = conn
         .prepare_cached(
             "SELECT id, idx, state, mime, size, width, height, duration_ms, blurhash,
-                    model_x_mm, model_y_mm, model_z_mm, model_tris, model_tint
+                    model_x_mm, model_y_mm, model_z_mm, model_tris, model_tint,
+                    thumb_file_id IS NOT NULL, preview IS NOT NULL
              FROM attachments WHERE message_id = ?1",
         )?
         .query_map([raw.id], |r| {
@@ -1532,6 +1552,8 @@ fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<Mess
                 duration_ms: r.get(7)?,
                 blurhash: r.get(8)?,
                 model: model_facts([r.get(9)?, r.get(10)?, r.get(11)?], r.get(12)?, r.get(13)?),
+                has_thumb: r.get(14)?,
+                has_preview: r.get(15)?,
             })
         })?
         .collect::<kourier_db::rusqlite::Result<_>>()?;
@@ -1549,6 +1571,7 @@ fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<Mess
         a.thumb = None;
         a.remote = None;
         a.net_ids.clear();
+        a.preview = None;
         if let Some(row) = by_idx.get(&i64::try_from(idx).unwrap_or(i64::MAX)) {
             a.id = Some(AttachmentId(row.id));
             a.state = sql::from_json::<AttachmentState>(&row.state)?;
@@ -1568,6 +1591,7 @@ fn message_row(conn: &Connection, raw: MsgRaw, ctx: &mut PageCtx) -> Result<Mess
             if row.blurhash.is_some() {
                 a.blurhash.clone_from(&row.blurhash);
             }
+            a.still = still_of(a.kind, &a.mime, row.has_thumb, row.has_preview);
         }
     }
     let author = (!raw.author.is_empty())
@@ -2002,8 +2026,15 @@ fn reply_preview(
     let mut attachment = None;
     let mut file_name = None;
     let mut thumb = None;
+    // The original is the "view-once" line: a quote shows no words of it, not even the ones a
+    // sender (or an earlier build here) put into the snapshot.
+    let mut once = false;
     if let (QuoteState::Known, Some((id, _, body, _))) = (state, &found) {
         let (caption, first, sticker) = match sql::from_json::<Body>(body)? {
+            Body::Unsupported { kind_hint, .. } if kind_hint == "view-once" => {
+                once = true;
+                (None, None, false)
+            }
             Body::Text(t) => (Some(t), None, false),
             Body::Media {
                 attachments,
@@ -2041,10 +2072,15 @@ fn reply_preview(
     if let Some(s) = snapshot.as_mut() {
         // Only ever part of an outgoing request.
         s.thumb = None;
+        if once {
+            s.text = None;
+            s.file_name = None;
+        }
     }
     let from_snapshot = snapshot.as_ref();
     let filled = |t: &kourier_model::Text| !t.body.trim().is_empty();
     Ok(ReplyPreview {
+        view_once: once,
         target,
         state,
         author: r.author,
@@ -2259,7 +2295,8 @@ pub(crate) struct RawMedia {
 }
 
 const MEDIA_SELECT: &str = "SELECT a.id, m.account_id, acc.uuid, a.kind, a.mime, a.state,
-    a.blurhash, a.width, a.height, f.path, f.key, f.mime, t.path, t.key, t.mime
+    a.blurhash, a.width, a.height, f.path, f.key, f.mime, t.path, t.key, t.mime,
+    CASE WHEN a.thumb_file_id IS NULL THEN a.preview END
     FROM attachments a JOIN messages m ON m.id = a.message_id
     JOIN accounts acc ON acc.id = m.account_id
     LEFT JOIN files f ON f.id = a.file_id LEFT JOIN files t ON t.id = a.thumb_file_id";
@@ -2280,6 +2317,7 @@ type MediaCols = (
     Option<i64>,
     (Option<String>, Option<Vec<u8>>, Option<String>),
     (Option<String>, Option<Vec<u8>>, Option<String>),
+    Option<Vec<u8>>,
 );
 
 fn media_cols(r: &Row<'_>) -> kourier_db::rusqlite::Result<MediaCols> {
@@ -2295,6 +2333,7 @@ fn media_cols(r: &Row<'_>) -> kourier_db::rusqlite::Result<MediaCols> {
         r.get(8)?,
         (r.get(9)?, r.get(10)?, r.get(11)?),
         (r.get(12)?, r.get(13)?, r.get(14)?),
+        r.get(15)?,
     ))
 }
 
@@ -2310,7 +2349,7 @@ fn media_blob(
 }
 
 fn raw_media(c: MediaCols) -> Result<RawMedia> {
-    let (id, account, uuid, kind, mime, state, blurhash, w, h, file, thumb) = c;
+    let (id, account, uuid, kind, mime, state, blurhash, w, h, file, thumb, preview) = c;
     Ok(RawMedia {
         uuid: uuid
             .parse()
@@ -2324,6 +2363,7 @@ fn raw_media(c: MediaCols) -> Result<RawMedia> {
             file: media_blob(file),
             thumb: media_blob(thumb),
             blurhash,
+            preview: preview.map(Into::into),
             dims: w.zip(h).map(|(w, h)| (sql::u32_of(w), sql::u32_of(h))),
         },
     })

@@ -188,6 +188,8 @@ pub(crate) struct Imported {
     pub dims: Option<(u32, u32)>,
     /// Blurhash of a picture.
     pub blurhash: Option<String>,
+    /// Length of a video.
+    pub duration_ms: Option<u32>,
     /// The encrypted file.
     pub file: Written,
     /// The encrypted thumbnail of a picture.
@@ -226,6 +228,7 @@ impl Imported {
             file_name: self.file_name.clone(),
             dims: self.dims,
             blurhash: self.blurhash.clone(),
+            duration_ms: self.duration_ms,
             state: AttachmentState::Local,
             remote: if with_files {
                 self.remote.clone()
@@ -641,6 +644,41 @@ fn located_unagreed(
     crate::facade::leaves_with_location(&look, content, one.as_file, len, one.cleaned, false)
 }
 
+/// The still of the video just imported as `id`, and the encrypted file of its picture. Like a
+/// picture's thumbnail it is not fsynced: it can be taken again from the file.
+fn video_frame(
+    store: &BlobStore,
+    id: &kourier_blob::BlobId,
+    key: &FileKey,
+) -> Option<(super::derive::VideoStill, Written)> {
+    let still = match super::derive::video_still(&store.path(id), key) {
+        Ok(s) => s,
+        Err(super::derive::NoStill::Video(e)) => {
+            tracing::debug!(error = %e, "no frame of an outgoing video");
+            return None;
+        }
+        Err(super::derive::NoStill::Blob(e)) => {
+            tracing::warn!(error = %e, "an imported video could not be read back");
+            return None;
+        }
+    };
+    match store.import_volatile(&mut still.jpeg.bytes.as_slice()) {
+        Ok((tid, tkey, tlen)) => {
+            let thumb = Written {
+                path: core_path(&tid),
+                key: tkey,
+                size: tlen,
+                mime: still.jpeg.mime.to_owned(),
+            };
+            Some((still, thumb))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "writing a thumbnail failed");
+            None
+        }
+    }
+}
+
 /// One file. A refusal carries position 0: [`import_files`] puts the real one in. `read`
 /// hears how many bytes of the file were read so far.
 fn import_one(
@@ -746,19 +784,29 @@ fn import_one(
             }
             return Err(refused(reason));
         }
+        // A video gets the frame it is shown with, here and where the network carries one. It
+        // is taken from the copy that is sent; a video no frame comes from goes as it is.
+        let still = (kind == AttachmentKind::Video)
+            .then(|| video_frame(store, &id, &key))
+            .flatten();
+        let (dims, blurhash, duration_ms, thumb) = match still {
+            Some((s, thumb)) => (Some(s.dims), Some(s.blurhash), s.duration_ms, Some(thumb)),
+            None => (None, None, None, None),
+        };
         return Ok(Imported {
             kind,
             content,
             file_name,
-            dims: None,
-            blurhash: None,
+            dims,
+            blurhash,
+            duration_ms,
             file: Written {
                 path: core_path(&id),
                 key,
                 size: len,
                 mime,
             },
-            thumb: None,
+            thumb,
             remote: None,
         });
     }
@@ -822,6 +870,7 @@ fn import_one(
                 }
             }
             return Ok(Imported {
+                duration_ms: None,
                 kind,
                 content,
                 file_name,
@@ -850,6 +899,7 @@ fn import_one(
         }
     };
     Ok(Imported {
+        duration_ms: None,
         kind,
         content,
         file_name,

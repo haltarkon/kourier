@@ -69,7 +69,9 @@ fn preview_of(
             // (read as that blob, not resolved again: a resolve could choose the file again).
             let id = match req {
                 Request::Full(id) | Request::Thumb(id) | Request::Blurhash(id) => id,
-                Request::Avatar { .. } => return Err(not_found("no picture")),
+                Request::Avatar { .. } | Request::Strip(_) | Request::Clip(_) => {
+                    return Err(not_found("no picture"));
+                }
             };
             let Image::Encoded { bytes, .. } = core_thumbnail(store, id, &DECODABLE) else {
                 return Err(not_found("no picture"));

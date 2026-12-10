@@ -1,8 +1,8 @@
 //! F3a, "Save As…" below the UI (architecture §5.8.2): the core's flag
 //! (`MessageActions::save_attachments`, the rule `actions::save_attachments`) and its command
 //! (`UiCommand::SaveAttachment`) on a core over the fake that PLAYS WhatsApp. WhatsApp is the
-//! one network whose view-once messages keep an attachment (Signal maps them with none), so
-//! only here does the view-once clause of the rule have something to refuse.
+//! one network whose view-once messages used to keep an attachment. None does now: the
+//! view-once clause of the rule is tried on a row marked after the fact.
 
 use crate::support;
 
@@ -63,7 +63,8 @@ fn script() -> Script {
         .deliver(first)
         .deliver(vec![
             media(T0 + 1, vec![synthetic_image(900, 600, 11)], false),
-            media(T0 + 2, vec![synthetic_image(640, 480, 12)], true),
+            // Marked view-once once it is here (`Scene::new`).
+            media(T0 + 2, vec![synthetic_image(640, 480, 12)], false),
             media(T0 + 3, vec![video()], false),
             media(
                 T0 + 4,
@@ -164,6 +165,7 @@ impl Scene {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
+        env.mark_view_once(T0 + 2);
         let one = |i: usize| ids(&rows[i])[0];
         Self {
             conv,
@@ -231,9 +233,8 @@ fn listing(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The table of the flag on the real core: the file that is here is offered, the view-once one
-/// (whose attachment WhatsApp keeps) is not, and neither is what was never downloaded or failed
-/// for good. The view-once row is the one only this network can prove (critic M9).
+/// The table of the flag on the real core: the file that is here is offered, the one of a row
+/// marked view-once is not, and neither is what was never downloaded or failed for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_flag_offers_what_is_here_and_never_a_view_once_file() {
     let s = Scene::new().await;

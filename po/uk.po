@@ -1903,6 +1903,12 @@ msgstr "Спробувати знову"
 
 #: crates/kourier-qt/qml/dialogs/ImageViewer.qml
 #, kde-format
+msgctxt "@info:tooltip"
+msgid "Play in another application (Enter)"
+msgstr "Відтворити в іншому застосунку (Enter)"
+
+#: crates/kourier-qt/qml/dialogs/ImageViewer.qml
+#, kde-format
 msgctxt "@action:button"
 msgid "Previous Picture"
 msgstr "Попереднє зображення"
@@ -3561,6 +3567,24 @@ msgstr "Пересилати до іншого облікового запису
 msgctxt "@info"
 msgid "How a forwarded message looks in a chat of another account or network. Chats of the same account get the network's own forward."
 msgstr "Як виглядає переслане повідомлення в чаті іншого облікового запису чи мережі. Чати того самого облікового запису отримують власне пересилання мережі."
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@option:check"
+msgid "Download videos automatically"
+msgstr "Завантажувати відео автоматично"
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@info"
+msgid "Videos up to 25 MB are downloaded as they arrive. Off: a video is downloaded when you click it."
+msgstr "Відео до 25 МБ завантажуються, щойно надходять. Вимкнено: відео завантажується, коли ви клацаєте його."
+
+#: crates/kourier-qt/qml/settings/SettingsPage.qml
+#, kde-format
+msgctxt "@info"
+msgid "Install FFmpeg to see a still frame of each video."
+msgstr "Установіть FFmpeg, щоб бачити кадр кожного відео."
 
 #: crates/kourier-qt/qml/settings/SettingsPage.qml
 #, kde-format

@@ -312,9 +312,11 @@ Item {
         smooth: true
         fillMode: Image.Stretch
         // The picture's own shape, its long side 32: stretched into the picture rect it is not
-        // distorted.
-        sourceSize.width: root.shape <= 1 ? 32 : Math.max(1, Math.round(32 / root.shape))
-        sourceSize.height: root.shape <= 1 ? Math.max(1, Math.round(32 * root.shape)) : 32
+        // distorted. The small picture a video came with is asked for larger, or its own detail
+        // would be thrown away.
+        readonly property int edge: root.block.senderFrame === true ? 160 : 32
+        sourceSize.width: root.shape <= 1 ? blur.edge : Math.max(1, Math.round(blur.edge / root.shape))
+        sourceSize.height: root.shape <= 1 ? Math.max(1, Math.round(blur.edge * root.shape)) : blur.edge
     }
 
     Image {
@@ -350,6 +352,17 @@ Item {
         id: copy
         attachment: root.attachment
         active: root.animated
+    }
+
+    // A video that is here moves while the pointer rests on it (under the badge and the note).
+    HoverHandler {
+        id: videoPointer
+        enabled: root.local && root.block.kind === "video" && root.block.url !== ""
+    }
+    VideoHover {
+        target: picture
+        attachment: root.attachment
+        wanted: videoPointer.enabled && videoPointer.hovered
     }
 
     AnimatedImage {

@@ -243,6 +243,23 @@ pub fn blurhash_rgba(hash: &str, width: u32, height: u32) -> Result<Vec<u8>, Med
 }
 
 impl Decoded {
+    /// A picture from raw RGB pixels, three bytes each, row after row: a frame the caller
+    /// already has (a video's). `None` when the length does not fit the size, or the size is
+    /// zero or above [`MAX_DIMENSION`].
+    pub fn from_rgb8(width: u32, height: u32, pixels: Vec<u8>) -> Option<Decoded> {
+        let fits = |side: u32| (1..=MAX_DIMENSION).contains(&side);
+        if !fits(width) || !fits(height) {
+            return None;
+        }
+        if u64::from(width) * u64::from(height) * 3 != pixels.len() as u64 {
+            return None;
+        }
+        Some(Decoded {
+            image: DynamicImage::ImageRgb8(RgbImage::from_raw(width, height, pixels)?),
+            format: ImageFormat::Jpeg,
+        })
+    }
+
     /// Width in pixels.
     pub fn width(&self) -> u32 {
         self.image.width()
@@ -868,6 +885,22 @@ mod tests {
             Err(MediaError::Unsupported)
         ));
         assert!(blurhash_rgba("??", 4, 4).is_err());
+    }
+
+    #[test]
+    fn raw_pixels_make_a_picture_only_when_the_size_fits() {
+        let red = [200u8, 10, 10].repeat(8 * 4);
+        let picture = Decoded::from_rgb8(8, 4, red.clone()).unwrap();
+        assert_eq!((picture.width(), picture.height()), (8, 4));
+        let small = picture.thumbnail(4).unwrap();
+        assert_eq!(
+            (small.width, small.height, small.mime),
+            (4, 2, "image/jpeg")
+        );
+        assert!(!picture.blurhash().unwrap().is_empty());
+        assert!(Decoded::from_rgb8(8, 5, red.clone()).is_none());
+        assert!(Decoded::from_rgb8(0, 0, Vec::new()).is_none());
+        assert!(Decoded::from_rgb8(MAX_DIMENSION + 1, 1, red).is_none());
     }
 
     #[test]

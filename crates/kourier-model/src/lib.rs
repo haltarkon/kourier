@@ -45,7 +45,7 @@ pub use contact::{
 pub use content::{
     AskFailure, Attachment, AttachmentKind, AttachmentMeta, AttachmentState, BlobKey, BlobRef,
     Body, ContactCard, Deletion, DisappearKind, Expiry, Location, Message, ModelFacts, Origin,
-    Placeholder, Poll, QuoteSnapshot, ReplyTo, SystemEvent,
+    Placeholder, Poll, QuoteSnapshot, ReplyTo, Still, SystemEvent,
 };
 pub use conversation::{ConvKind, Conversation, ConversationChange, ConversationPatch};
 pub use error::{BackendError, ErrorKind, PersistError};

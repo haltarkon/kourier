@@ -1141,6 +1141,7 @@ impl kourier_app::picture::MediaStore for Placeholders {
         attachment: AttachmentId,
     ) -> Result<Option<kourier_app::facade::MediaEntry>, kourier_app::picture::ReadError> {
         Ok(Some(kourier_app::facade::MediaEntry {
+            preview: None,
             attachment,
             account: kourier_model::AccountId(1),
             kind: AttachmentKind::Image,

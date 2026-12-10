@@ -70,9 +70,14 @@ impl FileQt {
             kind: QString::from(v.kind),
             icon: QString::from(v.icon),
             // Only a file whose first bytes are those of an allow-listed picture format is
-            // handed to an `Image` (Qt picks the decoder by content; §8.6).
+            // handed to an `Image` (Qt picks the decoder by content; §8.6). A video's frame
+            // is made by ffmpeg, locked down; the request names the file by number.
             preview: if v.picture {
                 QString::from(crate::app::file_url(&v.path).as_str())
+            } else if v.kind == "video" {
+                // (The entry's id: a file chosen again is looked at again.)
+                let clip = kourier_app::picture::clip_request(&v.path);
+                QString::from(format!("image://kourier/{clip}?v={}", v.id).as_str())
             } else {
                 QString::default()
             },
@@ -96,7 +101,10 @@ impl FileQt {
             .with_if(1, a.name != b.name)
             .with_if(2, a.kind != b.kind)
             .with_if(3, a.icon != b.icon)
-            .with_if(4, a.picture != b.picture || a.path != b.path)
+            .with_if(
+                4,
+                a.picture != b.picture || a.path != b.path || a.kind != b.kind,
+            )
             .with_if(5, a.size != b.size)
             .with_if(6, a.reason != b.reason)
             .with_if(7, a.part != b.part)

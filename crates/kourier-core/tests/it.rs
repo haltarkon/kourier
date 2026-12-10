@@ -84,6 +84,7 @@ mod schema_20;
 mod schema_21;
 mod schema_model3d;
 mod schema_search;
+mod schema_view_once;
 mod search_attack;
 mod search_backfill;
 mod search_file;
@@ -96,6 +97,7 @@ mod search_query;
 mod send_contact;
 mod send_rules;
 mod stop_grace;
+mod view_once;
 
 /// With `autotests = false` a forgotten `mod` line would silently drop a file's tests.
 #[test]

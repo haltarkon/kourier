@@ -1496,6 +1496,14 @@ async fn run_query(sh: &Arc<Shared>, q: Query) -> Result<QueryData> {
             .read(crate::notices::shown)
             .await
             .map(QueryData::QuietNotices),
+        Query::VideoDownload => sh
+            .store
+            .read(crate::local::videos_automatic)
+            .await
+            .map(|on| QueryData::VideoDownload {
+                on,
+                frames: kourier_video::available(),
+            }),
         // From memory: the set is built once per change (`save_filter` and its kin).
         Query::Filters => {
             // Never the placeholder: wait for the start's compile or a command's rebuild.
@@ -2468,6 +2476,18 @@ async fn ui_command(
         UiCommand::SetQuietNotices { shown } => {
             if let Err(e) = set_quiet_notices(sh, shown).await {
                 fail(None, "SetQuietNotices", e);
+            }
+        }
+        // Awaited too: a message ingested behind it is judged by the new choice.
+        UiCommand::SetVideoDownload { on } => {
+            let stored = sh
+                .store
+                .write(Priority::High, GLOBAL_LANE, move |c| {
+                    crate::local::set_videos_automatic(c, on)
+                })
+                .await;
+            if let Err(e) = stored {
+                fail(None, "SetVideoDownload", e);
             }
         }
         // Awaited like the options above: a query right behind a save reads the new set.

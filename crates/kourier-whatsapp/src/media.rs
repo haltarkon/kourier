@@ -459,9 +459,17 @@ impl Fields<'_> {
 
     fn attachment(&self) -> Attachment {
         let pointer = self.pointer();
+        let mime = kept_mime(self.mime).unwrap_or_else(octet_stream);
+        // The small frame the sender put into a video's message, shown until the file is here.
+        // The core checks it again (a small JPEG or nothing).
+        let preview = self
+            .thumb
+            .filter(|t| self.kind.is_clip(&mime) && !t.is_empty() && t.len() <= MAX_THUMB)
+            .map(<[u8]>::to_vec);
         Attachment {
             kind: self.kind,
-            mime: kept_mime(self.mime).unwrap_or_else(octet_stream),
+            mime,
+            preview,
             size: self.file_length.unwrap_or(0),
             file_name: kept_file_name(self.file_name),
             dims: self
