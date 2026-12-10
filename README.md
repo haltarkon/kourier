@@ -10,15 +10,15 @@ Signal's protocol; Signal does not support third-party clients, and a change on 
 can break Kourier without notice.
 
 "Kourier" is a working name. It collides with other products, and the project will be renamed
-before its first public release.
+in a later version.
 
 ## Status
 
-Pre-release, version 0.1.0. Nothing is released, packaged or published yet; you build it from source
-(below). It has been exercised against Signal's own test server (`@signalapp/mock-server`) by the
-automated suites in this repository, and in one scripted session against Signal's production
-servers with a dedicated test account (2026-10-07). It has not had a security review. Do not rely
-on it for anything you cannot afford to lose or leak.
+Version 0.1.0, an early release. The Releases page of this repository has an AppImage for x86_64
+Linux; you can also build from source (below). It has been exercised against Signal's own test
+server (`@signalapp/mock-server`) by the automated suites in this repository, and in one scripted
+session against Signal's production servers with a dedicated test account (2026-10-07). It has not
+had a security review. Do not rely on it for anything you cannot afford to lose or leak.
 
 ## What works today
 
